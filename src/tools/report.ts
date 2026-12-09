@@ -30,6 +30,7 @@ import { iterateDir, transcriptPath } from '../paths.ts'
 import { readQualityGate } from './quality-store.ts'
 import { readExperienceBank } from './experience-store.ts'
 import { readDefenseEvents } from './defense-store.ts'
+import { readTrendSummary } from './trend-store.ts'
 import { resultHeadline } from './present.ts'
 import { renderRunReportMarkdown, renderRunReportSarif, renderRunReportJson, renderRunReportFence, REPORT_FORMATS } from '../report-render.ts'
 
@@ -123,6 +124,8 @@ export function registerReportTool(ctx: { tools: { register: (def: ReturnType<ty
             written: { type: 'boolean' },
             reportPath: { type: 'string' },
             findings: { type: 'number' },
+            /** Cross-session quality trend snapshot (v3.23). Read-only. */
+            trend: { type: 'json' },
             error: { type: 'string' },
           },
         },
@@ -164,6 +167,12 @@ export function registerReportTool(ctx: { tools: { register: (def: ReturnType<ty
           defenseEvents = readDefenseEvents(projectRoot)
         } catch {
           defenseEvents = null
+        }
+        let trend: JsonValue | null = null
+        try {
+          trend = readTrendSummary(projectRoot, 20) as unknown as JsonValue
+        } catch {
+          trend = null
         }
 
         const extra = { qualityGate, experienceBank, defenseEvents }
@@ -231,6 +240,7 @@ export function registerReportTool(ctx: { tools: { register: (def: ReturnType<ty
           written,
           ...(reportPath ? { reportPath } : {}),
           findings,
+          trend,
         }
       },
     }),

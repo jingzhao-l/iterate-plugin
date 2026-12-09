@@ -118,6 +118,15 @@ import {
   mapValidationOutputsByCommand,
   collectSessionDiffs,
   buildDiffInstruction,
+  // v3.23 — cross-session quality trend (F12)
+  isTrendSummary,
+  isTrendResult,
+  extractTrendSummary,
+  scanSessionForTrend,
+  buildTrendListInstruction,
+  buildTrendRecordInstruction,
+  buildTrendClearInstruction,
+  buildTrendRemoveInstruction,
 } from '../lib/parse.js'
 
 // ─── Fixtures ────────────────────────────────────────────────────────────────
@@ -3133,5 +3142,99 @@ describe('sessionRunIndicator (session panel-toggle dot)', () => {
     const transcript = { ...makeTranscriptManifest(), active: false, round: 3 }
     const session = { toolCalls: [{ tool: 'iterate_transcript', result: { operation: 'capture', transcript } }] }
     assert.equal(sessionRunIndicator(session), null)
+  })
+})
+
+describe('cross-session trend detection (F12, v3.23)', () => {
+  function trendSummary() {
+    return {
+      schema: 'iterate-trend/1',
+      count: 2,
+      runs: [
+        { runId: 'session:a', recordedAt: '2026-01-01T00:00:00.000Z', gate: { status: 'pass', score: 92, dimensions: [] } },
+        { runId: 'session:b', recordedAt: '2026-01-02T00:00:00.000Z', gate: { status: 'fail', score: 61, dimensions: [] } },
+      ],
+      latest: { runId: 'session:b' },
+      deltas: [],
+    }
+  }
+
+  it('recognizes a trend summary by schema or count plus runs', () => {
+    assert.equal(isTrendSummary(trendSummary()), true)
+    assert.equal(isTrendSummary({ count: 0, runs: [] }), true)
+    assert.equal(isTrendSummary({ runs: [] }), false, 'no schema/count discriminator')
+    assert.equal(isTrendSummary({ runs: 'nope', count: 1 }), false)
+    assert.equal(isTrendSummary(makeReport()), false)
+    assert.equal(isTrendSummary(null), false)
+  })
+
+  it('recognizes an iterate_trend result wrapper', () => {
+    assert.equal(isTrendResult({ operation: 'list', summary: { runs: [] } }), true)
+    assert.equal(isTrendResult({ operation: 'record', summary: {} }), true)
+    assert.equal(isTrendResult({ operation: 'remove', error: 'nope' }), true)
+    assert.equal(isTrendResult({ operation: 'clear', markdown: 'x' }), true)
+    assert.equal(isTrendResult({ operation: 'unknown' }), false)
+    assert.equal(isTrendResult(null), false)
+  })
+
+  it('extracts the summary from a wrapper, a raw summary, or nothing', () => {
+    const summary = trendSummary()
+    assert.deepEqual(extractTrendSummary({ operation: 'list', summary }), summary)
+    assert.deepEqual(extractTrendSummary(summary), summary)
+    assert.equal(extractTrendSummary({ operation: 'list', summary: { nope: true } }), null)
+    assert.equal(extractTrendSummary(null), null)
+  })
+
+  it('scans the latest iterate_trend tool result from the session', () => {
+    const old = { schema: 'iterate-trend/1', count: 1, runs: [{ runId: 'session:old' }] }
+    const latest = trendSummary()
+    const session = {
+      toolCalls: [
+        { tool: 'iterate_trend', result: { operation: 'list', summary: old } },
+        { tool: 'iterate_trend', result: { operation: 'list', summary: latest, markdown: '# t' } },
+        { tool: 'other', result: {} },
+      ],
+    }
+    assert.deepEqual(scanSessionForTrend(session), latest)
+    assert.equal(scanSessionForTrend({ toolCalls: [] }), null)
+    assert.equal(scanSessionForTrend(null), null)
+  })
+
+  it('finds a trend embedded in a capture/report result', () => {
+    const summary = trendSummary()
+    const session = {
+      toolCalls: [
+        { tool: 'iterate_transcript', result: { operation: 'capture', updated: true, trend: summary } },
+      ],
+    }
+    assert.deepEqual(scanSessionForTrend(session), summary)
+  })
+
+  it('builds instructions whose JSON payload matches the tool schema', () => {
+    const list = buildTrendListInstruction()
+    assert.match(list, /iterate_trend/)
+    assert.match(list, /"operation": "list"/)
+    assert.match(list, /"limit": 20/)
+
+    const record = buildTrendRecordInstruction()
+    assert.match(record, /"operation": "record"/)
+
+    const clear = buildTrendClearInstruction()
+    assert.match(clear, /"operation": "clear"/)
+
+    const remove = buildTrendRemoveInstruction('session:abc')
+    assert.match(remove, /"operation": "remove"/)
+    assert.match(remove, /"runId": "session:abc"/)
+
+    const blank = buildTrendRemoveInstruction('   ')
+    assert.match(blank, /"operation": "list"/, 'a blank id degrades to list instead of an invalid remove')
+    assert.doesNotMatch(blank, /"operation": "remove"/)
+  })
+
+  it('pulls iterate_trend in the disk snapshot', () => {
+    const trend = DISK_SNAPSHOT_SOURCES.find((s) => s.tool === 'iterate_trend')
+    assert.ok(trend, 'iterate_trend is part of the snapshot pull')
+    assert.deepEqual(trend.args, { operation: 'list', limit: 20 })
+    assert.match(buildDiskSnapshotInstruction(), /iterate_trend/)
   })
 })

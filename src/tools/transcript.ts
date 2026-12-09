@@ -35,6 +35,13 @@ import { transcriptPath, fixRegistryPath } from '../paths.ts'
 import { ReviewTranscriptBuilder, MAX_TIMELINE, MAX_ROUNDS, normalizeManifestBounds, capTranscriptDiff } from '../transcript.ts'
 import { readDecisionLogDetailed } from './decision-log.ts'
 import { readQualityGate } from './quality-store.ts'
+import {
+  buildTrendRunPointFromManifest,
+  recordTrendRun,
+  readTrendSummary,
+  sessionIdOfSession,
+} from './trend-store.ts'
+import { legacyRunId } from '../trend-model.ts'
 import { readLive } from '../live.ts'
 import {
   buildRunRecord,
@@ -235,6 +242,25 @@ export function readRegistryDiffs(projectRoot: string): Map<string, string> {
 }
 
 /**
+ * Preserve the run identity across captures when the host exposes no dsh
+ * session (tests, direct tool use, older hosts). A fresh manifest must not
+ * silently branch into a second archive point just because the fallback id is
+ * derived from the new capture timestamp.
+ */
+function readPersistedRunId(projectRoot: string): string | null {
+  try {
+    const file = transcriptPath(projectRoot)
+    if (!existsSync(file)) return null
+    const parsed = JSON.parse(readFileSync(file, 'utf-8')) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
+    const runId = (parsed as { runId?: unknown }).runId
+    return typeof runId === 'string' && runId.trim() ? runId.trim() : null
+  } catch {
+    return null
+  }
+}
+
+/**
  * Structural gate for a parsed `.iterate/transcript.json` payload.
  *
  * `JSON.parse` accepts `null`, `[]`, `{}` … — parseable values that are NOT
@@ -380,6 +406,13 @@ export function registerTranscriptTool(ctx: {
           oneOf: [{ type: 'string' }, { type: 'null' }],
           description: 'For `nudge`: steering text to set. `null` (or an empty/whitespace-only string) clears the stored nudge.',
         },
+        runId: {
+          type: 'string',
+          description:
+            'For `capture`: optional run identity override. Normally derived as `session:<dsh-session-id>` so ' +
+            'repeat captures update ONE cross-session trend point; without a session the previous manifest runId ' +
+            'is preserved, then a stable legacy hash is used.',
+        },
         path: { type: 'string', description: 'Project root directory (default: current working directory).' },
       },
 
@@ -410,6 +443,14 @@ export function registerTranscriptTool(ctx: {
             sessionRecord: {
               type: 'json',
               description: 'For `capture`/`read`: the session-link outcome/position (`{linked, seq}` on capture, `{seq, updatedAt}` on a recovery).',
+            },
+            trend: {
+              type: 'json',
+              description: 'For `capture`: the cross-session trend summary after this run was archived (also what the F12 panel renders).',
+            },
+            trendError: {
+              type: 'string',
+              description: 'For `capture`: the archive write failed; the transcript itself was still persisted.',
             },
             error: { type: 'string' },
           },
@@ -578,6 +619,7 @@ export function registerTranscriptTool(ctx: {
             // into a `normal` one.
             const fallbackOpts = {
               project: projectRoot,
+              runId: typeof manifest?.runId === 'string' ? manifest.runId : null,
               mode: (manifest?.mode === 'dry-run' || manifest?.mode === 'normal' ? manifest.mode : null) as 'dry-run' | 'normal' | null,
               taskMode: (manifest?.taskMode === 'code' || manifest?.taskMode === 'iterate' ? manifest.taskMode : null) as 'code' | 'iterate' | null,
               approval,
@@ -629,7 +671,26 @@ export function registerTranscriptTool(ctx: {
         const goal = typeof args.goal === 'string' ? args.goal : ''
         const maxRounds =
           typeof args.maxRounds === 'number' ? Math.floor(args.maxRounds) : 0
-        const builder = new ReviewTranscriptBuilder({ project: projectRoot, mode, taskMode, approval, goal, maxRounds })
+        const captureSession = sessionOf(exec)
+        const captureSessionId = sessionIdOfSession(captureSession)
+        // One dsh session = one archive point. `session:<id>` makes repeat
+        // captures upsert the same trend row instead of creating a new session
+        // each time; explicit override > session > preserved prior id > legacy
+        // hash (assigned after serialize so it can use the real updatedAt).
+        const runId =
+          (typeof args.runId === 'string' && args.runId.trim() ? args.runId.trim() : '') ||
+          (captureSessionId ? `session:${captureSessionId}` : '') ||
+          readPersistedRunId(projectRoot) ||
+          undefined
+        const builder = new ReviewTranscriptBuilder({
+          project: projectRoot,
+          runId,
+          mode,
+          taskMode,
+          approval,
+          goal,
+          maxRounds,
+        })
         const report = args.report as Record<string, unknown> | null | undefined
         const reportFindings: unknown =
           report && typeof report === 'object' && Array.isArray(report.findings)
@@ -733,6 +794,9 @@ export function registerTranscriptTool(ctx: {
         else if (roundsExecuted > 0) builder.finish('max_rounds_reached')
 
         const manifest = builder.serialize()
+        if (!manifest.runId) {
+          manifest.runId = legacyRunId(manifest.project, manifest.goal, manifest.updatedAt)
+        }
         const persisted = await persistChecked(file, manifest)
         if (!persisted.ok) {
           return { operation: 'capture', found: true, updated: false, error: persisted.error }
@@ -746,18 +810,34 @@ export function registerTranscriptTool(ctx: {
         // recovered run keeps its PASS/FAIL badge. An absent gate reads as the
         // store's default (`pending`); a corrupt/throwing read degrades to
         // `null` and never fails the capture.
-        let qualityStatus: 'pass' | 'fail' | 'pending' | null = null
+        let qualityGate: ReturnType<typeof readQualityGate> | null = null
         try {
-          qualityStatus = readQualityGate(projectRoot).overallStatus ?? null
+          qualityGate = readQualityGate(projectRoot)
         } catch {
-          qualityStatus = null
+          qualityGate = null
         }
-        const linkSession = await appendRunRecord(sessionOf(exec), runRecordFromManifest(manifest, qualityStatus))
+        const qualityStatus = qualityGate?.overallStatus ?? null
+        const linkSession = await appendRunRecord(captureSession, runRecordFromManifest(manifest, qualityStatus))
         sessionRecord = (
           linkSession.ok
             ? { linked: true, seq: linkSession.seq }
             : { linked: false, supported: linkSession.supported, reason: linkSession.error }
         ) as unknown as JsonValue
+        // Cross-session archive: this is what makes F12 (and `iterate_trend`)
+        // able to compare today's run with the previous session. Best-effort:
+        // the transcript write above already succeeded, so an archive failure
+        // is reported as `trendError` instead of failing the capture.
+        let trend: JsonValue | undefined
+        let trendError: string | undefined
+        try {
+          const point = buildTrendRunPointFromManifest(manifest, qualityGate, {
+            sessionId: captureSessionId,
+          })
+          recordTrendRun(projectRoot, point)
+          trend = readTrendSummary(projectRoot, 20) as unknown as JsonValue
+        } catch (err) {
+          trendError = `failed to archive cross-session trend: ${err instanceof Error ? err.message : String(err)}`
+        }
         const live = await readLive(projectRoot)
         return {
           operation: 'capture',
@@ -766,6 +846,8 @@ export function registerTranscriptTool(ctx: {
           live: live as unknown as JsonValue,
           transcript: manifest as unknown as JsonValue,
           sessionRecord,
+          ...(trend !== undefined ? { trend } : {}),
+          ...(trendError ? { trendError } : {}),
         }
       },
     }),
@@ -776,6 +858,7 @@ export function registerTranscriptTool(ctx: {
 function rehydrateBuilder(manifest: TranscriptManifest, approval: 'ask' | 'deny' | 'allow'): ReviewTranscriptBuilder {
   const builder = new ReviewTranscriptBuilder({
     project: manifest.project,
+    runId: manifest.runId ?? null,
     mode: manifest.mode ?? null,
     taskMode: manifest.taskMode ?? null,
     approval,

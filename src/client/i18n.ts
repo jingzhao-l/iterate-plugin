@@ -591,6 +591,40 @@ export const EN: Record<string, string> = {
   复制输出: 'Copy output',
   该命令没有产生输出: 'This command produced no output',
   '{a0} 条可查看输出': '{a0} with viewable output',
+  // v3.23 — cross-session quality trend (F12)
+  '跨会话质量趋势': 'Cross-session quality trend',
+  '{a0} 个会话': '{a0} sessions',
+  '复制 iterate_trend list 指令（含 JSON 参数）':
+    'Copy the iterate_trend list instruction (with its JSON arguments)',
+  刷新趋势: 'Refresh trend',
+  '复制 iterate_trend record 指令，把当前运行归档为一个趋势点':
+    'Copy the iterate_trend record instruction to archive the current run as one trend point',
+  归档当前运行: 'Archive current run',
+  '复制趋势 Markdown 表格（可粘贴进 PR / issue）':
+    'Copy the trend Markdown table (paste into a PR / issue)',
+  '跨会话趋势归档': 'Cross-session trend archive',
+  '每个 dsh 会话在 iterate_transcript capture 后会自动归档一个点；先跑一轮再看趋势。':
+    'Each dsh session archives one point after iterate_transcript capture; finish a run first, then check the trend.',
+  '趋势按 dsh 会话归档（.iterate/runs.json），对比最新与上一次会话的门禁得分、验证通过率、发现数与轮次，并标出跨会话持续失败的顽固维度。':
+    'The trend archives one point per dsh session (.iterate/runs.json): it compares the latest session with the previous one on gate score, validation pass rate, findings and rounds, and flags dimensions that keep failing across sessions.',
+  '复制趋势指令': 'Copy trend instruction',
+  最新会话: 'Latest session',
+  修复数: 'Fixes',
+  对比上次: 'vs previous',
+  '只有一个归档会话，暂无对比': 'Only one archived session; nothing to compare yet',
+  回归: 'Regressions',
+  顽固维度: 'Sticky dimensions',
+  '连续 {a0} 次未通过': 'failed {a0} runs in a row',
+  '门禁得分趋势': 'Gate score trend',
+  '门禁得分趋势（最近 {a0} 个会话）': 'Gate score trend (last {a0} sessions)',
+  会话趋势表: 'Session trend table',
+  '显示最近 {a0} / {a1}': 'Showing latest {a0} / {a1}',
+  时间: 'Time',
+  模式: 'Mode',
+  目标: 'Goal',
+  门禁: 'Gate',
+  '复制移除该归档会话的指令': 'Copy the instruction to remove this archived session',
+  移除: 'Remove',
 }
 let current: Lang = 'zh'
 let storage: LangStorage | null = null

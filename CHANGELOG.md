@@ -5,6 +5,81 @@ All notable changes to iterate-plugin will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.23.0] - 2026-12-09
+
+跨会话质量趋势档案 + F12 趋势面板（`iterate_trend`）：此前 `.iterate/transcript.json`
+每次 capture 都被覆盖，观测台永远只能看到「当前这一跑」——一个项目门禁分从 92 掉到
+61，面板依旧显示绿色的当前轮次，跨会话回归完全不可见。现在 capture 把每个 dsh 会话
+归档为 `.iterate/runs.json` 的一个点（`session:<id>` 身份，重复 capture upsert 同一行），
+`iterate_trend` 提供 list/record/remove/clear，F12 面板对比最新与上一次会话的差异并
+画出 12 点 sparkline。这是用户今天还拿不到的能力：问题从「这一轮绿不绿」升级为
+「这个项目是否真的比上次更好」。按语义化版本是一次 minor（新增工具 + 新面板标签页，纯增量）。
+
+- **`iterate_trend` 新工具（第 20 个）**：`list`（默认）读档并归一为
+  `{count, summary, markdown}`，给出最新 vs 上次的 gateScore / verificationPassRate /
+  critical / findings / rounds 差值、显式 regressions、跨会话持续失败的维度（sticky）、
+  12 点序列、平均轮次与收敛速度，外加可直接贴 PR 的 Markdown 表（`lang` zh|en）。
+  `record` 显式把当前 transcript + 质量门禁归档（capture 已自动归档，用于导入旧 run）。
+  `remove` 按 `runId` 删除一行，`clear` 重置整档。
+- **会话归档（capture 自动写入）**：`iterate_transcript capture` 从宿主会话身份
+  （`session.id` / `sessionId` / `header` / `session` 逐级探测）派生 `session:<id>` 作为
+  稳定身份；无会话时回退显式 `runId` → manifest 既有 `runId` → 旧版稳定哈希，因此重复
+  capture 更新同一行而不是制造重复点。归档失败不会让 capture 失败，而是以 `trendError`
+  单独报告；capture 结果新增 `trend` 快照。
+- **纯模型共享（server + 浏览器）**：`src/trend-model.ts` 无任何依赖，服务端工具与客户端
+  bundle 共用同一套归一 / 差值 / 回归 / Markdown 逻辑，保证面板显示与工具返回永不漂移。
+  所有输入按敌意数据防御：手工编辑、跨机器拷贝、旧版本产物都逐项 guard、数值 clamp，
+  坏点跳过而不是污染渲染。
+- **持久化安全**：`.iterate/runs.json` 写操作走共享 `trend` 锁 + 原子写；损坏归档在下次
+  写入前备份为 `runs.corrupt-<timestamp>.json`；最多保留 200 点（最旧先淘汰）；同一 id 的
+  迟到 capture 不会覆盖更新的数据。
+- **F12 观测台面板**：新增「跨会话趋势 / Session trend」标签页，渲染最新会话 vs 上一次的
+  差值、回归列表、sticky 维度、12 点 gate sparkline 与逐会话表；按钮复制 `iterate_trend
+  list`（兼作刷新，浏览器无文件系统访问）/ `record` / `remove` 指令与 Markdown 表。
+- **`iterate_report` 只读 `trend` 字段**：报告导出携带跨会话趋势快照，CI / PR 可一并带走。
+- **快照拉取**：空会话的「拉取磁盘快照」指令列表加入 `iterate_trend`，新会话也能立即看到
+  历史趋势。
+- **上游 dsh `0.2.3-alpha.3` / `0.2.3-alpha.4`（2026-12-05）**：两版 release notes 全文
+  核验。alpha.3 把工具扩展接口从单一执行器改为可组合的 Native/PTC 注册表、Web 插件启用
+  JS/样式隔离并把 `ui-slots`/`ui-primitives`/`ui-dockkit` 改为包内分片加载——插件只使用
+  公开的 `tools.register`、slots + theme 与 bundle patch，alpha.4 下 1590 个测试全绿，
+  无需迁移。alpha.4 把会话实现拆分为 `SessionStore` / `SessionData` 并弃用
+  `Session.create`，`appendPluginRecord` / `pluginRecordOf` 从 `@deepseek-ai/dsh-session`
+  移到 `@deepseek-ai/dsh-session-store`——运行时改为优先从 session-store 解析、旧宿主回退
+  session 包，测试夹具改用 `Session.fromData` 构造真实会话。`ctx.emit` 聚合错误、工具
+  `environment` 元数据、对话用户操作槽与 Environment 远端执行接口均不改变现有行为；
+  `environment` 与 user-actions 槽记入 DESIGN backlog，本轮净新增功能来自自身缺口
+  backlog（跨会话趋势不可见）。兼容声明：`dshReleases` 36 → 38，三个 dsh peer 追加
+  `|| 0.2.3-alpha.3 || 0.2.3-alpha.4`，新增可选 peer
+  `@deepseek-ai/dsh-session-store`，devDependencies 对齐 `0.2.3-alpha.4`
+  （cordis `4.2.0-alpha.3`）。
+
+### Added
+
+- `src/trend-model.ts`：纯趋势模型（schema、归一、差值 / 回归 / sticky、序列、Markdown、
+  `legacyRunId`）。
+- `src/tools/trend-store.ts`：`.iterate/runs.json` 读 / upsert / remove / clear + 会话身份
+  探测 + 损坏备份 + 200 点上限。
+- `src/tools/trend.ts`：`iterate_trend` 工具（list / record / remove / clear）。
+- `src/paths.ts`：`trendArchivePath` / `trendArchiveBackupPath`。
+- `src/client/index.ts` + `src/client/i18n.ts`：F12 标签页、面板渲染、双语键、快捷键说明更新。
+- `lib/parse.js`：`isTrendSummary` / `isTrendResult` / `extractTrendSummary` /
+  `scanSessionForTrend` + 指令构建器；`DISK_SNAPSHOT_SOURCES` 纳入 `iterate_trend`。
+- `test/trend-model.test.ts`（30）、`test/trend-store.test.ts`（15）、
+  `test/trend-tool.test.ts`（20），以及 transcript / parse / client-render 增补。
+
+### Compatibility
+
+- 无破坏性变更：新增工具 + 新增标签页，原有 19 个工具与 F1–F11 行为不变。dsh 基线由
+  `0.2.3-alpha.2` 升至 `0.2.3-alpha.4`；会话记录 API 双路径解析
+  （`dsh-session-store` → `dsh-session`）保持对旧宿主兼容。
+
+### Tests
+
+- 新增 56 个趋势单测（模型 / 存储 / 工具），另 transcript +4（capture 归档 / 身份稳定 /
+  失败隔离）、parse +7（trend 扫描与指令）、client-render +4（F12 渲染 / 空态 / 双语）。
+  测试 1518 → 1590（含 session 记录 API 双路径 + `Session.fromData` 夹具迁移）。
+
 ## [3.22.0] - 2026-11-26
 
 分诊撤销干预（un-triage intervention）：把 `iterate_triage` 从「只写不删」补成完整的

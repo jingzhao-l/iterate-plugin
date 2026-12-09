@@ -225,6 +225,7 @@ function mergeReportIntoThread(
  */
 export class ReviewTranscriptBuilder {
   private readonly project: string
+  private readonly runId: string | null
   private readonly mode: 'dry-run' | 'normal' | null
   private readonly taskMode: 'code' | 'iterate' | null
   private readonly approval: 'ask' | 'deny' | 'allow'
@@ -247,6 +248,8 @@ export class ReviewTranscriptBuilder {
 
   constructor(input: {
     project: string
+    /** Stable run identity; `session:<id>` for a dsh-bound capture. */
+    runId?: string | null
     mode?: 'dry-run' | 'normal' | null
     taskMode?: 'code' | 'iterate' | null
     approval?: 'ask' | 'deny' | 'allow'
@@ -255,6 +258,10 @@ export class ReviewTranscriptBuilder {
     now?: () => string
   }) {
     this.project = input.project || ''
+    this.runId =
+      typeof input.runId === 'string' && input.runId.trim()
+        ? input.runId.trim().slice(0, 200)
+        : null
     this.mode =
       input.mode === 'dry-run' || input.mode === 'normal' ? input.mode : null
     // v3.0: task_mode indicator. An explicit valid value wins; otherwise a
@@ -671,6 +678,7 @@ export class ReviewTranscriptBuilder {
     return {
       version: TRANSCRIPT_VERSION,
       project: this.project,
+      ...(this.runId ? { runId: this.runId } : {}),
       updatedAt: this.updatedAt,
       active: this.active,
       mode: this.mode,
@@ -942,6 +950,7 @@ export function normalizeManifestBounds(value: TranscriptManifest): TranscriptMa
     },
   }
   if (validations !== undefined) out.validations = validations
+  if (typeof m.runId === 'string' && m.runId.trim()) out.runId = m.runId.trim().slice(0, 200)
   if (m.taskMode === 'code' || m.taskMode === 'iterate' || m.taskMode === null) out.taskMode = m.taskMode
   if (typeof m.stoppedReason === 'string' || m.stoppedReason === null) out.stoppedReason = m.stoppedReason
   return out

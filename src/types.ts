@@ -397,6 +397,8 @@ export interface TranscriptValidation {
 export interface TranscriptManifest {
   version: number
   project: string
+  /** Stable run identity (v3.23): `session:<id>` when a dsh session exists. */
+  runId?: string
   updatedAt: string
   active: boolean
   mode: 'dry-run' | 'normal' | null

@@ -32,6 +32,14 @@
  *   - `normalizeRunRecord` re-validates a restored payload, because a record
  *     read from a resumed session carries whatever JSON an earlier build wrote.
  */
+var __rewriteRelativeImportExtension = (this && this.__rewriteRelativeImportExtension) || function (path, preserveJsx) {
+    if (typeof path === "string" && /^\.\.?\//.test(path)) {
+        return path.replace(/\.(tsx)$|((?:\.d)?)((?:\.[^./]+?)?)\.([cm]?)ts$/i, function (m, tsx, d, ext, cm) {
+            return tsx ? preserveJsx ? ".jsx" : ".js" : d && (!ext || !cm) ? m : (d + ext + "." + cm.toLowerCase() + "js");
+        });
+    }
+    return path;
+};
 /** The `plugin:` record type this plugin owns (grammar-checked by dsh). */
 export const ITERATE_RUN_RECORD_TYPE = 'plugin:iterate/run';
 /** Bump when the record payload shape changes incompatibly. */
@@ -134,9 +142,36 @@ export function normalizeRunRecord(data) {
 let cachedApi;
 /** Test override; when set (including `null`) the dynamic import is bypassed. */
 let testApiOverride;
+/**
+ * Packages that may expose the session-record API, newest layout first.
+ * dsh 0.2.3-alpha.3 moved `appendPluginRecord`/`pluginRecordOf` out of
+ * `@deepseek-ai/dsh-session` into `@deepseek-ai/dsh-session-store`; older
+ * hosts still publish them on the session package. Trying both keeps one
+ * plugin build working across the whole declared release range.
+ */
+const RECORD_API_MODULES = ['@deepseek-ai/dsh-session-store', '@deepseek-ai/dsh-session'];
+/** Import the first package that actually exports both record functions. */
+async function importRecordApiModule() {
+    let lastError;
+    for (const specifier of RECORD_API_MODULES) {
+        try {
+            const mod = await import(__rewriteRelativeImportExtension(specifier));
+            const candidate = mod;
+            if (typeof candidate.appendPluginRecord === 'function' &&
+                typeof candidate.pluginRecordOf === 'function') {
+                return mod;
+            }
+        }
+        catch (error) {
+            // A host on the older layout has no session-store entry; try the next.
+            lastError = error;
+        }
+    }
+    throw lastError instanceof Error ? lastError : new Error('no session record module resolved');
+}
 /** Module loader; replaceable for tests to exercise import failure/late availability. */
-let moduleImporter = () => import('@deepseek-ai/dsh-session');
-/** Resolve the `@deepseek-ai/dsh-session` record API, or `null` when absent. */
+let moduleImporter = importRecordApiModule;
+/** Resolve the session-record API from the first module that exports it, or `null`. */
 export function loadSessionRecordApi() {
     if (testApiOverride !== undefined)
         return Promise.resolve(testApiOverride);
@@ -171,7 +206,7 @@ export function loadSessionRecordApi() {
  * late-availability paths). Pass `undefined` to restore the real dynamic import.
  */
 export function setSessionRecordImporterForTests(loader) {
-    moduleImporter = loader ?? (() => import('@deepseek-ai/dsh-session'));
+    moduleImporter = loader ?? importRecordApiModule;
     cachedApi = undefined;
 }
 /**

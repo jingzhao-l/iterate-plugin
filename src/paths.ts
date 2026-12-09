@@ -41,3 +41,21 @@ export function checkpointPath(projectRoot: string): string {
 export function transcriptPath(projectRoot: string): string {
   return join(iterateDir(projectRoot), 'transcript.json')
 }
+
+/**
+ * Cross-session quality trend archive (JSON). Unlike `transcript.json` — which
+ * is overwritten by every capture — this file keeps one point per dsh session
+ * so regressions across sessions stay visible.
+ */
+export function trendArchivePath(projectRoot: string): string {
+  return join(iterateDir(projectRoot), 'runs.json')
+}
+
+/**
+ * Backup written when the trend archive cannot be parsed. Keeping the raw bytes
+ * (instead of silently replacing them) lets a user recover hand-edited history.
+ */
+export function trendArchiveBackupPath(projectRoot: string, timestamp: string): string {
+  const safe = timestamp.replace(/[:.]/g, '-')
+  return join(iterateDir(projectRoot), `runs.corrupt-${safe}.json`)
+}

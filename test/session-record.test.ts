@@ -9,7 +9,7 @@
 
 import assert from 'node:assert/strict'
 import { describe, it, beforeEach, afterEach } from 'node:test'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
+import { createRealSession } from './session-fixture.ts'
 import {
   ITERATE_RUN_RECORD_TYPE,
   ITERATE_RUN_RECORD_VERSION,
@@ -245,7 +245,7 @@ describe('appendRunRecord / readRunRecords (REAL @deepseek-ai/dsh-session)', () 
   afterEach(() => setSessionRecordApiForTests(undefined))
 
   it('round-trips a record through a real Session log', async () => {
-    const session = Session.create(SessionId('ses_sessionrecord0000000'))
+    const session = createRealSession('ses_sessionrecord0000000')
     const record = buildRunRecord({
       project: '/real',
       goal: 'g',
@@ -276,7 +276,7 @@ describe('appendRunRecord / readRunRecords (REAL @deepseek-ai/dsh-session)', () 
   })
 
   it('keeps the newest record last across repeated appends', async () => {
-    const session = Session.create(SessionId('ses_sessionrecord1111111'))
+    const session = createRealSession('ses_sessionrecord1111111')
     await appendRunRecord(session, buildRunRecord({ project: '/p', round: 1 }))
     await appendRunRecord(session, buildRunRecord({ project: '/p', round: 2 }))
     const read = await readRunRecords(session)
@@ -293,6 +293,14 @@ describe('loadSessionRecordApi caching', () => {
   it('resolves null when the module lacks the record API', async () => {
     setSessionRecordImporterForTests(async () => ({ somethingElse: 1 }))
     assert.equal(await loadSessionRecordApi(), null)
+  })
+
+  it('resolves the real record API from the installed host layout', async () => {
+    setSessionRecordImporterForTests(undefined)
+    const api = await loadSessionRecordApi()
+    assert.ok(api, 'the host exposes appendPluginRecord/pluginRecordOf')
+    assert.equal(typeof api!.appendPluginRecord, 'function')
+    assert.equal(typeof api!.pluginRecordOf, 'function')
   })
 
   it('does NOT memoize a failed resolution — the next call retries', async () => {

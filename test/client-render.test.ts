@@ -693,7 +693,7 @@ describe('language switch', () => {
     assert.match(obs.textContent ?? '', /Running/)
     assert.match(obs.textContent ?? '', /keys 1-9\/0 switch Fn/)
     click(obs.querySelector('.iterate-obs-head'))
-    for (const tab of ['Review threads', 'Convergence trend', 'Quality gate', 'Defense events']) {
+    for (const tab of ['Review threads', 'Convergence trend', 'Quality gate', 'Defense events', 'Session trend']) {
       assert.ok((obs.textContent ?? '').includes(tab), `tab "${tab}" is rendered in English`)
     }
     assert.doesNotMatch(obs.textContent ?? '', /审查线程/)
@@ -1050,5 +1050,136 @@ describe('dsh-responsive-ui compliance CSS (v3.18)', () => {
     assert.match(css, /\.iterate-obs-input[^}]*font-size: 16px/, 'observatory textarea gets the 16px floor')
     assert.match(css, /overflow-wrap: anywhere/, 'mono payload wraps instead of overflowing')
     assert.match(css, /@media \(max-width: 480px\)/, 'narrow-viewport block present')
+  })
+})
+
+// ─── F12 cross-session trend panel (v3.23) ──────────────────────────────────
+
+describe('session trend panel (F12)', () => {
+  function trendRun(
+    id: string,
+    recordedAt: string,
+    overrides: Record<string, unknown> = {},
+  ): Record<string, unknown> {
+    return {
+      runId: `session:${id}`,
+      sessionId: id,
+      recordedAt,
+      project: '/srv/proj',
+      goal: `goal ${id}`,
+      mode: 'normal',
+      taskMode: 'iterate',
+      round: 4,
+      maxRounds: 5,
+      active: false,
+      stoppedReason: 'converged',
+      findings: { total: 4, critical: 0, high: 1, medium: 2, low: 1 },
+      fixedCount: 3,
+      gate: {
+        status: 'pass',
+        score: 92,
+        verificationPassRate: 100,
+        dimensions: [{ dimension: 'security', score: 70, status: 'warn', convergenceRate: 50 }],
+      },
+      convergence: [4, 2, 0],
+      ...overrides,
+    }
+  }
+
+  function trendFixture(): Record<string, unknown> {
+    return {
+      schema: 'iterate-trend/1',
+      count: 2,
+      runs: [
+        trendRun('a', '2026-01-01T00:00:00.000Z'),
+        trendRun('b', '2026-01-02T00:00:00.000Z', {
+          goal: 'newer goal',
+          round: 6,
+          findings: { total: 8, critical: 2, high: 2, medium: 2, low: 2 },
+          fixedCount: 5,
+          gate: {
+            status: 'fail',
+            score: 61,
+            verificationPassRate: 50,
+            dimensions: [{ dimension: 'security', score: 40, status: 'fail', convergenceRate: 0 }],
+          },
+        }),
+      ],
+    }
+  }
+
+  function openTab(panel: Rendered, label: string): void {
+    click(panel.querySelector('.iterate-obs-head'))
+    const tab = buttonByText(panel, label)
+    assert.ok(tab, `tab "${label}" exists`)
+    click(tab)
+  }
+
+  it('renders the empty archive state with a pull instruction', () => {
+    const panel = mountSlot(boot(), 'iterate-observatory', { session: { transcript: transcriptFixture() } })
+    openTab(panel, '跨会话趋势')
+    const html = panel.textContent ?? ''
+    assert.match(html, /跨会话趋势归档/)
+    assert.match(html, /v3\.23/)
+    assert.match(html, /每个 dsh 会话在 iterate_transcript capture 后会自动归档一个点/)
+    assert.ok(buttonByText(panel, '复制趋势指令'), 'the list instruction is offered')
+  })
+
+  it('compares the latest session with the previous one and flags regressions', () => {
+    const panel = mountSlot(boot(), 'iterate-observatory', {
+      session: { transcript: transcriptFixture(), trend: trendFixture() },
+    })
+    openTab(panel, '跨会话趋势')
+    const html = panel.textContent ?? ''
+
+    assert.match(html, /2 个会话/)
+    assert.match(html, /FAIL 61/, 'the latest gate badge')
+    assert.match(html, /对比上次/)
+    assert.match(html, /门禁得分 −31/, 'signed delta chip')
+    assert.match(html, /验证通过率 −50/)
+    assert.match(html, /回归/)
+    assert.match(html, /顽固维度/)
+    assert.match(html, /security/)
+    assert.match(html, /连续 2 次未通过/)
+    assert.match(html, /门禁得分趋势/)
+    assert.equal(panel.querySelectorAll('.iterate-trend-bar').length, 2, 'one spark bar per archived run')
+    assert.match(html, /会话趋势表/)
+    assert.match(html, /显示最近 2 \/ 2/)
+    assert.match(html, /newer goal/)
+    assert.ok(buttonByText(panel, '复制 Markdown'), 'the Markdown export is offered')
+    assert.equal([...panel.querySelectorAll('button')].filter((b) => (b.textContent ?? '') === '移除').length, 2)
+  })
+
+  it('renders a single archived run without inventing a comparison', () => {
+    const panel = mountSlot(boot(), 'iterate-observatory', {
+      session: {
+        transcript: transcriptFixture(),
+        trend: { schema: 'iterate-trend/1', count: 1, runs: [trendRun('a', '2026-01-01T00:00:00.000Z')] },
+      },
+    })
+    openTab(panel, '跨会话趋势')
+    const html = panel.textContent ?? ''
+    assert.match(html, /只有一个归档会话，暂无对比/)
+    assert.doesNotMatch(html, /回归/)
+  })
+
+  it('normalizes hostile archived rows instead of rendering garbage', () => {
+    const panel = mountSlot(boot(), 'iterate-observatory', {
+      session: {
+        transcript: transcriptFixture(),
+        trend: {
+          schema: 'iterate-trend/1',
+          count: 99,
+          runs: [
+            { runId: 'session:x', recordedAt: '2026-01-01T00:00:00.000Z', gate: { score: 500, status: 'weird' } },
+            { runId: '   ', recordedAt: '2026-01-02T00:00:00.000Z' },
+            null,
+          ],
+        },
+      },
+    })
+    openTab(panel, '跨会话趋势')
+    const html = panel.textContent ?? ''
+    assert.match(html, /99 个会话/, 'the declared count is kept')
   })
 })

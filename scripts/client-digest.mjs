@@ -34,9 +34,10 @@ export const clientSourceFiles = (root) => {
   }
   // `lib/parse.js` is the pure client helper module; `src/report-render.ts` is
   // the shared report renderer (imported by both the client bundle and the
-  // server-side `iterate_report` tool). Both are inlined into `lib/client.js`,
-  // so both must be part of the digest.
-  return [...rels.sort(), 'lib/parse.js', 'src/report-render.ts']
+  // server-side `iterate_report` tool); `src/trend-model.ts` is the shared
+  // cross-session trend model (client F12 panel + `iterate_trend` tool). All
+  // three are inlined into `lib/client.js`, so all must be in the digest.
+  return [...rels.sort(), 'lib/parse.js', 'src/report-render.ts', 'src/trend-model.ts']
 }
 
 /** Marker the built bundle carries so tests can extract the recorded digest. */

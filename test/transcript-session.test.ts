@@ -12,9 +12,10 @@ import { describe, it, beforeEach, afterEach } from 'node:test'
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
+import type { Session } from '@deepseek-ai/dsh-session'
 import { registerTranscriptTool } from '../src/tools/transcript.ts'
 import { setSessionRecordApiForTests } from '../src/session-record.ts'
+import { createRealSession } from './session-fixture.ts'
 
 /** Build the tool's execute bound to a given exec object. */
 function toolWithExec(exec: unknown): (args: unknown) => Promise<unknown> {
@@ -33,7 +34,7 @@ function execWithSession(session: Session, root: string): unknown {
 
 let seq = 0
 function newSession(): Session {
-  return Session.create(SessionId(`ses_transcriptsession${String(seq++).padStart(7, '0')}`))
+  return createRealSession(`ses_transcriptsession${String(seq++).padStart(7, '0')}`)
 }
 
 describe('iterate_transcript session linking', () => {

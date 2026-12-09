@@ -2,19 +2,21 @@
  * iterate-plugin — dsh plugin for the iterate autonomous closed-loop workflow
  *
  * Architecture:
- * - The plugin registers 19 tools (14 original + 3 v3.0 quality command center
- *   tools + 1 v3.9 report export + 1 v3.12 pre-run preflight)
+ * - The plugin registers 20 tools (14 original + 3 v3.0 quality command center
+ *   tools + 1 v3.9 report export + 1 v3.12 pre-run preflight + 1 v3.23 trend)
  *   Original: config, validate, decision-log, context, review, triage, fix, diff,
  *   rollback, checkpoint, status, history, prune, transcript
  *   v3.0: experience, quality_gate, defense_events
  *   v3.9: report
  *   v3.12: preflight
+ *   v3.23: trend
  * - The plugin injects a system prompt section teaching the iterate workflow pattern
  * - The model (prompted by the skill) writes a workflow script using dsh's `workflow` tool
  * - The workflow script uses `agent()` / `parallel()` / `phase()` / `log()` to orchestrate
- * - Subagents use the 19 tools to do real work (read config, run validation, log decisions,
+ * - Subagents use the 20 tools to do real work (read config, run validation, log decisions,
  *   review, triage, apply/rollback/fixing, checkpoint, status, history, prune, transcript,
- *   query experience bank, check quality gates, query defense events, export a report)
+ *   query experience bank, check quality gates, query defense events, export a report,
+ *   compare cross-session quality trends)
  * - A `tools/pre-execute` hook gates destructive iterate calls behind human approval
  *   (F8 observatory approval policy: ask / deny / allow).
  *
@@ -26,7 +28,7 @@
  *
  * Key files:
  * - src/index.ts      — Plugin entry: register tools + inject skill prompt
- * - src/tools/        — 19 tool implementations (14 original + 3 v3.0 + 1 v3.9 + 1 v3.12)
+ * - src/tools/        — 20 tool implementations (14 original + 3 v3.0 + 1 v3.9 + 1 v3.12 + 1 v3.23)
  * - src/config-loader.ts — YAML config loading
  * - src/types.ts     — Shared types
  */
@@ -46,6 +48,7 @@ import { registerQualityGateTool } from "./tools/quality-gate.js";
 import { registerDefenseEventsTool } from "./tools/defense-events.js";
 import { registerReportTool } from "./tools/report.js";
 import { registerPreflightTool } from "./tools/preflight.js";
+import { registerTrendTool } from "./tools/trend.js";
 import { registerSessionHooks } from "./session-hooks.js";
 import { registerLiveCapture } from "./live.js";
 import { installWorkingDirectoryContext } from "./working-directory.js";
@@ -68,9 +71,9 @@ export function apply(ctx) {
     installWorkingDirectoryContext(ctx);
     registerSessionHooks(ctx);
     registerLiveCapture(ctx);
-    // 1. Register the 19 tools (14 original + 3 v3.0 + report + preflight). Each
-    //    registration is isolated: one failing tool must not take down the other
-    //    18, the gate above, or the prompt below (a partial plugin that still
+    // 1. Register the 20 tools (14 original + 3 v3.0 + report + preflight + trend).
+    //    Each registration is isolated: one failing tool must not take down the
+    //    other 19, the gate above, or the prompt below (a partial plugin that still
     //    gates and teaches the workflow beats an aborted `apply`). Failures are
     //    logged, never swallowed silently.
     const toolRegistrations = [
@@ -96,6 +99,8 @@ export function apply(ctx) {
         ['iterate_report', () => registerReportTool(ctx)],
         // v3.12: pre-run readiness check (validation/git/stale-gate/interrupted)
         ['iterate_preflight', () => registerPreflightTool(ctx)],
+        // v3.23: cross-session quality trend archive + F12 observatory panel
+        ['iterate_trend', () => registerTrendTool(ctx)],
     ];
     for (const [toolName, register] of toolRegistrations) {
         try {

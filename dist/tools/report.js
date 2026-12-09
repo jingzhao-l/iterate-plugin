@@ -28,6 +28,7 @@ import { iterateDir, transcriptPath } from "../paths.js";
 import { readQualityGate } from "./quality-store.js";
 import { readExperienceBank } from "./experience-store.js";
 import { readDefenseEvents } from "./defense-store.js";
+import { readTrendSummary } from "./trend-store.js";
 import { resultHeadline } from "./present.js";
 import { renderRunReportMarkdown, renderRunReportSarif, renderRunReportJson, renderRunReportFence, REPORT_FORMATS } from "../report-render.js";
 /** Formats accepted by the tool (kept in sync with the shared renderer). */
@@ -117,6 +118,8 @@ export function registerReportTool(ctx) {
                     written: { type: 'boolean' },
                     reportPath: { type: 'string' },
                     findings: { type: 'number' },
+                    /** Cross-session quality trend snapshot (v3.23). Read-only. */
+                    trend: { type: 'json' },
                     error: { type: 'string' },
                 },
             },
@@ -160,6 +163,13 @@ export function registerReportTool(ctx) {
             }
             catch {
                 defenseEvents = null;
+            }
+            let trend = null;
+            try {
+                trend = readTrendSummary(projectRoot, 20);
+            }
+            catch {
+                trend = null;
             }
             const extra = { qualityGate, experienceBank, defenseEvents };
             let content;
@@ -229,6 +239,7 @@ export function registerReportTool(ctx) {
                 written,
                 ...(reportPath ? { reportPath } : {}),
                 findings,
+                trend,
             };
         },
     }));

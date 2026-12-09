@@ -10,16 +10,17 @@ import {
   MAX_FIX_DIFF_CHARS,
 } from '../src/transcript.ts'
 import { markFixRolledBackInTranscript, registerTranscriptTool } from '../src/tools/transcript.ts'
+import { readTrendArchive } from '../src/tools/trend-store.ts'
 import type { TranscriptEntry } from '../src/types.ts'
 
 /** Capture the iterate_transcript tool's execute so tests can drive it. */
-function captureTranscriptTool(): (args: unknown) => Promise<unknown> {
+function captureTranscriptTool(execOverrides: Record<string, unknown> = {}): (args: unknown) => Promise<unknown> {
   let def: { execute: (a: unknown, e: unknown) => Promise<unknown> } | null = null
   registerTranscriptTool({
     tools: { register: (d: never) => { def = d as typeof def } },
   } as never)
   if (!def) throw new Error('iterate_transcript was not registered')
-  const exec = { signal: new AbortController().signal }
+  const exec = { signal: new AbortController().signal, ...execOverrides }
   return (args: unknown) => def!.execute(args, exec as never) as Promise<unknown>
 }
 
@@ -1577,6 +1578,128 @@ describe('capture fix-diff enrichment', () => {
       const m = res.transcript as { fixes: Array<{ id: string; diff?: string }> }
       assert.equal(m.fixes.length, 1)
       assert.equal(m.fixes[0]!.diff, undefined)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('cross-session trend archiving (v3.23)', () => {
+  /** A host session shaped like the one dsh hands to a tool at execute time. */
+  function sessionExec(id: string): Record<string, unknown> {
+    return { agent: { session: { id, ownEvents: () => [] } } }
+  }
+
+  it('archives one point per dsh session and upserts repeat captures', async () => {
+    const tool = captureTranscriptTool(sessionExec('ses_trend_1'))
+    const root = mkdtempSync(join(tmpdir(), 'iterate-transcript-trend-'))
+    try {
+      const first = (await tool({
+        operation: 'capture',
+        path: root,
+        mode: 'normal',
+        goal: 'first capture',
+        roundsExecuted: 1,
+        findingsByRound: [2],
+        rounds: [{ round: 1, findings: [finding({ summary: 'one' })] }],
+      })) as Record<string, unknown>
+      assert.equal(first.updated, true)
+      assert.equal((first.transcript as { runId?: string }).runId, 'session:ses_trend_1')
+      const firstTrend = first.trend as { count: number; latest: { runId: string } }
+      assert.equal(firstTrend.count, 1)
+      assert.equal(firstTrend.latest.runId, 'session:ses_trend_1')
+
+      const second = (await tool({
+        operation: 'capture',
+        path: root,
+        mode: 'normal',
+        goal: 'second capture',
+        roundsExecuted: 2,
+        findingsByRound: [2, 1],
+        rounds: [
+          { round: 1, findings: [finding({ summary: 'one' })] },
+          { round: 2, findings: [finding({ summary: 'two' })] },
+        ],
+      })) as Record<string, unknown>
+      const secondTrend = second.trend as { count: number; latest: { goal: string } }
+      assert.equal(secondTrend.count, 1, 'the same session does not create a second point')
+      assert.equal(secondTrend.latest.goal, 'second capture')
+      assert.equal(readTrendArchive(root).runs.length, 1)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('lets an explicit runId win over the session identity', async () => {
+    const tool = captureTranscriptTool(sessionExec('ses_trend_2'))
+    const root = mkdtempSync(join(tmpdir(), 'iterate-transcript-trend-'))
+    try {
+      const res = (await tool({
+        operation: 'capture',
+        path: root,
+        runId: 'run:explicit',
+        roundsExecuted: 1,
+        findingsByRound: [1],
+        rounds: [{ round: 1, findings: [finding()] }],
+      })) as Record<string, unknown>
+      assert.equal((res.transcript as { runId?: string }).runId, 'run:explicit')
+      const point = readTrendArchive(root).runs[0]
+      assert.equal(point?.runId, 'run:explicit')
+      assert.equal(point?.sessionId, 'ses_trend_2', 'the session is still recorded for traceability')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('preserves the generated run identity across captures without a session', async () => {
+    const tool = captureTranscriptTool()
+    const root = mkdtempSync(join(tmpdir(), 'iterate-transcript-trend-'))
+    try {
+      const first = (await tool({
+        operation: 'capture',
+        path: root,
+        roundsExecuted: 1,
+        findingsByRound: [1],
+        rounds: [{ round: 1, findings: [finding()] }],
+      })) as Record<string, unknown>
+      const firstId = (first.transcript as { runId?: string }).runId
+      assert.match(String(firstId), /^run:legacy-/)
+      assert.equal((first.trend as { count: number }).count, 1)
+
+      const second = (await tool({
+        operation: 'capture',
+        path: root,
+        roundsExecuted: 2,
+        findingsByRound: [1, 0],
+        rounds: [
+          { round: 1, findings: [finding()] },
+          { round: 2, findings: [] },
+        ],
+      })) as Record<string, unknown>
+      assert.equal((second.transcript as { runId?: string }).runId, firstId)
+      assert.equal((second.trend as { count: number }).count, 1, 'no phantom second point')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('does not fail the capture when the archive is corrupt (it backs it up)', async () => {
+    const tool = captureTranscriptTool()
+    const root = mkdtempSync(join(tmpdir(), 'iterate-transcript-trend-'))
+    try {
+      mkdirSync(join(root, '.iterate'), { recursive: true })
+      writeFileSync(join(root, '.iterate', 'runs.json'), '{broken', 'utf-8')
+      const res = (await tool({
+        operation: 'capture',
+        path: root,
+        roundsExecuted: 1,
+        findingsByRound: [1],
+        rounds: [{ round: 1, findings: [finding()] }],
+      })) as Record<string, unknown>
+      assert.equal(res.updated, true)
+      assert.equal(res.trendError, undefined)
+      assert.equal((res.trend as { count: number }).count, 1)
+      assert.equal(readTrendArchive(root).corrupt, false)
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

@@ -24,7 +24,7 @@
  *   4. iterate theme skin      -> theme.overrideTokens
  *   5. Progress event linkage  -> ctx.on('slots/changed') + round-pulse + shell.overlay capsule
  *   6. Settings page section   -> settings.section
- *   7. Runtime observatory     -> conversation.input.dock (order 91, F1–F11 board)
+ *   7. Runtime observatory     -> conversation.input.dock (order 91, F1–F12 board)
  *
  * Design notes:
  *   - All styles are injected via one <style> tag; colors use dsh token
@@ -79,6 +79,10 @@ import {
   scanSessionForDefenseEvents,
   scanSessionForPreflight,
   buildPreflightInstruction,
+  scanSessionForTrend,
+  buildTrendListInstruction,
+  buildTrendRecordInstruction,
+  buildTrendRemoveInstruction,
   buildValidationApplyInstruction,
   buildScopedReviewInstruction,
   filterLiveEntries,
@@ -130,6 +134,14 @@ import {
   renderRunReportJson, // full normalized run model (CI dashboards / PR bots)
   runReportFilename, // deterministic download filename
 } from '../report-render.ts'
+// v3.23: cross-session quality trend model — shared verbatim with the server
+// `iterate_trend` tool so the F12 panel can never render a different trend.
+import {
+  normalizeTrendSummary, // recompute derived fields from the raw archive points
+  renderTrendMarkdown, // copy-to-clipboard table (same text as the tool)
+  trendMetricLabel, // localized delta metric names
+  type TrendSummary,
+} from '../trend-model.ts'
 import {
   configureLangStorage,
   detectLang,
@@ -2500,9 +2512,9 @@ function SettingsPanel(props: SlotProps) {
   )
 }
 
-// ─── Runtime observatory panel (F1–F11) ─────────────────────────────────────
+// ─── Runtime observatory panel (F1–F12) ─────────────────────────────────────
 
-/** Tab id → label for the observatory's eleven panels. Live (real-time
+/** Tab id → label for the observatory's thirteen panels. Live (real-time
  *  activity stream) is first so it is the default view; F-panels follow.
  *  Gap #14: labels carry the "Fn" number used everywhere else (README,
  *  code comments, the copy instructions), so the docs and the UI line up. */
@@ -2523,6 +2535,8 @@ const OBS_TABS = [
   { key: 'f10', label: { zh: '防御事件', en: 'Defense events' }, hotkey: '0' },
   // v3.12: pre-run readiness checklist (validation/git/dirty-tree/stale-gate/checkpoint)
   { key: 'f11', label: { zh: '开跑预检', en: 'Preflight' }, hotkey: '' },
+  // v3.23: cross-session quality trend (archive in `.iterate/runs.json`)
+  { key: 'f12', label: { zh: '跨会话趋势', en: 'Session trend' }, hotkey: '' },
 ] as const
 
 /** Digit → tab id. `1-9` map to F1–F9, `0` to F10, `-` back to the live feed
@@ -2628,6 +2642,18 @@ function latestPreflight(session: unknown): ObsPreflight | null {
   return scanSessionForPreflight(session) as ObsPreflight | null
 }
 
+/**
+ * Find the latest cross-session trend summary inside a session snapshot.
+ * The scanner returns the raw `summary` object; `normalizeTrendSummary`
+ * recomputes every derived field from the archived run points, matching the
+ * server tool exactly.
+ */
+function latestTrend(session: unknown): TrendSummary | null {
+  if (!session) return null
+  const raw = scanSessionForTrend(session)
+  return raw ? normalizeTrendSummary(raw) : null
+}
+
 /** Build a human-pasteable `iterate_fix` instruction for one finding.
  *  Gap #10: delegates to the shared builder so the payload always names the
  *  four required `iterate_fix` params (file / content / finding / round) and
@@ -2638,7 +2664,7 @@ function buildObsFixInstruction(f: ObsFinding): string {
 }
 
 /**
- * ObservatoryPanel: a 12-tab runtime observatory that renders the latest
+ * ObservatoryPanel: a 13-tab runtime observatory that renders the latest
  * iterate_transcript manifest found in the dsh session stream. The panel is
  * collapsed by default to a single entry row so it never re-occludes the main
  * convergence dashboard; clicking expands it into tabs. Every field read is
@@ -2657,6 +2683,9 @@ function ObservatoryPanel(props: SlotProps) {
   const experienceBank = latestExperienceBank(session)
   const defenseEvents = latestDefenseEvents(session)
   const preflight = latestPreflight(session)
+  // v3.23: cross-session quality trend (F12) scanned from `iterate_trend` /
+  // capture results echoed into the session stream.
+  const trend = latestTrend(session)
   // v3.20: evidence scans — diffs of legacy fixes and validation command output.
   const sessionDiffs = React.useMemo(() => collectSessionDiffs(session), [session])
   const validationOutputs = React.useMemo(() => mapValidationOutputsByCommand(session), [session])
@@ -4324,6 +4353,222 @@ function ObservatoryPanel(props: SlotProps) {
     return React.createElement('div', {}, filterBar, ...rows)
   }
 
+  // ── F12: Cross-session quality trend ──────────────────────────────────────
+  // v3.23: compares the latest archived session with the previous one. Before
+  // this panel the observatory could only show ONE run (capture overwrote
+  // `.iterate/transcript.json`), so a project could fall from gate 92 to 61
+  // while still looking green. The archive (`iterate_trend`) fixes that; this
+  // panel makes the comparison visible and paste-able.
+  const renderSessionTrend = () => {
+    const trendInstruction = buildTrendListInstruction()
+    const recordInstruction = buildTrendRecordInstruction()
+    const summary = trend
+    const pulled = toolCalledInSession(session, 'iterate_trend')
+    const signedText = (n: number) => (n > 0 ? `+${n}` : n < 0 ? `−${Math.abs(n)}` : '0')
+    const regressionMetrics = new Set((summary ? summary.regressions : []).map((d) => d.metric))
+
+    const headerBar = React.createElement('div', {
+      className: 'iterate-obs-bar',
+      style: { marginBottom: 8, flexWrap: 'wrap', gap: 6 },
+    },
+      React.createElement('b', {}, t('跨会话质量趋势')),
+      summary && summary.count > 0
+        ? React.createElement('span', { className: 'iterate-obs-badge' }, tf('{a0} 个会话', { a0: summary.count }))
+        : null,
+      React.createElement('button', {
+        className: 'iterate-btn', 'data-primary': '', 'data-copied': copiedKey === 'trend-refresh' ? '' : undefined,
+        onClick: () => copyInstruction('trend-refresh', trendInstruction),
+        title: t('复制 iterate_trend list 指令（含 JSON 参数）'),
+      }, copiedKey === 'trend-refresh' ? t('已复制') : t('刷新趋势')),
+      React.createElement('button', {
+        className: 'iterate-btn', 'data-copied': copiedKey === 'trend-record' ? '' : undefined,
+        onClick: () => copyInstruction('trend-record', recordInstruction),
+        title: t('复制 iterate_trend record 指令，把当前运行归档为一个趋势点'),
+      }, copiedKey === 'trend-record' ? t('已复制') : t('归档当前运行')),
+      summary && summary.count > 0
+        ? React.createElement('button', {
+            className: 'iterate-btn', 'data-copied': copiedKey === 'trend-md' ? '' : undefined,
+            onClick: () => copyInstruction('trend-md', renderTrendMarkdown(summary, getLang())),
+            title: t('复制趋势 Markdown 表格（可粘贴进 PR / issue）'),
+          }, copiedKey === 'trend-md' ? t('已复制') : t('复制 Markdown'))
+        : null,
+    )
+
+    if (!summary || summary.count === 0 || !summary.latest) {
+      return React.createElement('div', {},
+        headerBar,
+        React.createElement('div', { className: 'iterate-obs-block' },
+          React.createElement('div', { className: 'iterate-obs-block-head' },
+            React.createElement('span', {}, t('跨会话趋势归档')),
+            React.createElement('span', { className: 'iterate-obs-badge' }, 'v3.23'),
+          ),
+          React.createElement('div', { className: 'iterate-obs-block-body' },
+            React.createElement('div', { className: 'iterate-obs-msg' },
+              // Gap #4: separate "pulled and empty" from "never pulled".
+              diskEmptyStateText(pulled, t('跨会话趋势归档'), getLang()),
+            ),
+            React.createElement('div', { className: 'iterate-obs-msg', style: { marginTop: 6 } },
+              t('每个 dsh 会话在 iterate_transcript capture 后会自动归档一个点；先跑一轮再看趋势。'),
+            ),
+            React.createElement('div', { className: 'iterate-obs-msg', style: { marginTop: 6 } },
+              t('趋势按 dsh 会话归档（.iterate/runs.json），对比最新与上一次会话的门禁得分、验证通过率、发现数与轮次，并标出跨会话持续失败的顽固维度。'),
+            ),
+            React.createElement('div', { className: 'iterate-obs-bar', style: { marginTop: 8 } },
+              React.createElement('button', {
+                className: 'iterate-btn', 'data-copied': copiedKey === 'trend-refresh-instr' ? '' : undefined,
+                onClick: () => copyInstruction('trend-refresh-instr', trendInstruction),
+                title: t('复制趋势指令'),
+              }, copiedKey === 'trend-refresh-instr' ? t('已复制') : t('复制趋势指令')),
+            ),
+          ),
+        ),
+      )
+    }
+
+    const latest = summary.latest
+    const gateLabel = latest.gate.status ? latest.gate.status.toUpperCase() : '—'
+    const gateTone = latest.gate.status === 'pass' ? 'pass' : latest.gate.status === 'fail' ? 'fail' : 'pending'
+
+    const latestBlock = React.createElement('div', { className: 'iterate-obs-block' },
+      React.createElement('div', { className: 'iterate-obs-block-head' },
+        React.createElement('span', {}, t('最新会话')),
+        React.createElement('span', { className: 'iterate-gate', 'data-status': gateTone },
+          `${gateLabel}${latest.gate.score !== null ? ` ${latest.gate.score}` : ''}`),
+      ),
+      React.createElement('div', { className: 'iterate-obs-block-body' },
+        React.createElement('div', { className: 'iterate-obs-msg' },
+          `${formatObsLiveTime(latest.recordedAt)} · ${latest.mode ?? '—'} · ${t('轮次')} ${latest.round}/${latest.maxRounds || '—'}`,
+        ),
+        React.createElement('div', { className: 'iterate-obs-msg', style: { marginTop: 4 } },
+          `${t('发现')} ${latest.findings.total} (critical ${latest.findings.critical}) · ${t('修复数')} ${latest.fixedCount} · ${t('验证通过率')} ${latest.gate.verificationPassRate !== null ? `${latest.gate.verificationPassRate}%` : '—'}`,
+        ),
+        React.createElement('div', { className: 'iterate-obs-bar', style: { marginTop: 8, flexWrap: 'wrap', gap: 6 } },
+          React.createElement('span', { className: 'iterate-obs-msg' }, t('对比上次')),
+          ...(summary.deltas.length > 0
+            ? summary.deltas.map((d) => React.createElement('span', {
+                key: `delta-${d.metric}`,
+                className: 'iterate-obs-chip',
+                'data-status': regressionMetrics.has(d.metric) ? 'fail' : 'pass',
+              }, `${trendMetricLabel(d.metric, getLang())} ${signedText(d.delta)}`))
+            : [React.createElement('span', { key: 'delta-none', className: 'iterate-obs-msg' },
+                t('只有一个归档会话，暂无对比'))]),
+        ),
+      ),
+    )
+
+    const regressionsBlock = summary.regressions.length > 0
+      ? React.createElement('div', { className: 'iterate-obs-block' },
+          React.createElement('div', { className: 'iterate-obs-block-head' },
+            React.createElement('span', {}, t('回归')),
+            React.createElement('span', { className: 'iterate-obs-badge', 'data-status': 'fail' },
+              `${summary.regressions.length}`),
+          ),
+          React.createElement('div', { className: 'iterate-obs-block-body' },
+            ...summary.regressions.map((d) => React.createElement('div', { key: `reg-${d.metric}`, className: 'iterate-obs-row', 'data-status': 'fail' },
+              React.createElement('span', { className: 'iterate-obs-chip', 'data-status': 'fail' },
+                trendMetricLabel(d.metric, getLang())),
+              React.createElement('span', { className: 'iterate-obs-msg' }, signedText(d.delta)),
+            )),
+          ),
+        )
+      : null
+
+    const stickyBlock = summary.weakDimensions.length > 0
+      ? React.createElement('div', { className: 'iterate-obs-block' },
+          React.createElement('div', { className: 'iterate-obs-block-head' },
+            React.createElement('span', {}, t('顽固维度')),
+            React.createElement('span', { className: 'iterate-obs-badge' }, `${summary.weakDimensions.length}`),
+          ),
+          React.createElement('div', { className: 'iterate-obs-block-body' },
+            ...summary.weakDimensions.map((d) => React.createElement('div', { key: `sticky-${d.dimension}`, className: 'iterate-obs-row' },
+              React.createElement('span', { className: 'iterate-obs-chip', 'data-status': d.status === 'fail' ? 'fail' : d.status === 'warn' ? 'pass' : undefined },
+                d.status.toUpperCase()),
+              React.createElement('span', { className: 'iterate-obs-msg' }, d.dimension),
+              React.createElement('span', { className: 'iterate-obs-head-meta' }, `${d.score}`),
+              React.createElement('span', { className: 'iterate-obs-msg' }, tf('连续 {a0} 次未通过', { a0: d.streak })),
+            )),
+          ),
+        )
+      : null
+
+    const scores = summary.series.gateScores
+    const sparkBlock = scores.some((s) => s !== null)
+      ? React.createElement('div', { className: 'iterate-obs-block' },
+          React.createElement('div', { className: 'iterate-obs-block-head' },
+            React.createElement('span', {}, t('门禁得分趋势')),
+            React.createElement('span', { className: 'iterate-obs-head-meta' }, `${scores.length}`),
+          ),
+          React.createElement('div', { className: 'iterate-obs-block-body' },
+            React.createElement('div', {
+              className: 'iterate-trend',
+              role: 'img',
+              'aria-label': tf('门禁得分趋势（最近 {a0} 个会话）', { a0: scores.length }),
+            }, ...scores.map((s, i) => React.createElement('div', {
+              key: `score-${i}`,
+              className: 'iterate-trend-bar',
+              'data-hot': s !== null && s < 60 ? '' : undefined,
+              title: `gate ${s === null ? '—' : s}`,
+              style: { height: `${Math.max(4, Math.round(((s ?? 0) / 100) * 24))}px` },
+            }))),
+          ),
+        )
+      : null
+
+    const rowRuns = summary.runs.slice(0, 12)
+    const th = (label: string) => React.createElement('th', {}, label)
+    const runsTable = React.createElement('div', { className: 'iterate-obs-block' },
+      React.createElement('div', { className: 'iterate-obs-block-head' },
+        React.createElement('span', {}, t('会话趋势表')),
+        React.createElement('span', { className: 'iterate-obs-head-meta' }, tf('显示最近 {a0} / {a1}', { a0: rowRuns.length, a1: summary.count })),
+      ),
+      React.createElement('div', { className: 'iterate-obs-block-body', style: { overflowX: 'auto' } },
+        React.createElement('table', { className: 'iterate-obs-table' },
+          React.createElement('thead', {},
+            React.createElement('tr', {},
+              th(t('时间')), th(t('模式')), th(t('目标')), th(t('轮次')), th(t('发现')),
+              th(t('修复数')), th(t('门禁')), th(t('验证通过率')), th(''),
+            ),
+          ),
+          React.createElement('tbody', {},
+            ...rowRuns.map((run) => {
+              const gate = run.gate.status
+                ? `${run.gate.status.toUpperCase()}${run.gate.score !== null ? ` ${run.gate.score}` : ''}`
+                : '—'
+              const removeKey = `trend-rm-${run.runId}`
+              return React.createElement('tr', { key: run.runId },
+                React.createElement('td', {}, formatObsLiveTime(run.recordedAt)),
+                React.createElement('td', {}, run.mode ?? '—'),
+                React.createElement('td', { title: run.goal },
+                  run.goal ? (run.goal.length > 40 ? `${run.goal.slice(0, 40)}…` : run.goal) : '—'),
+                React.createElement('td', {}, String(run.round)),
+                React.createElement('td', {}, `${run.findings.total}/${run.findings.critical}`),
+                React.createElement('td', {}, String(run.fixedCount)),
+                React.createElement('td', {}, gate),
+                React.createElement('td', {}, run.gate.verificationPassRate !== null ? `${run.gate.verificationPassRate}%` : '—'),
+                React.createElement('td', {},
+                  React.createElement('button', {
+                    className: 'iterate-btn', 'data-ghost': '', 'data-copied': copiedKey === removeKey ? '' : undefined,
+                    title: t('复制移除该归档会话的指令'),
+                    onClick: () => copyInstruction(removeKey, buildTrendRemoveInstruction(run.runId)),
+                  }, copiedKey === removeKey ? t('已复制') : t('移除')),
+                ),
+              )
+            }),
+          ),
+        ),
+      ),
+    )
+
+    return React.createElement('div', {},
+      headerBar,
+      latestBlock,
+      regressionsBlock,
+      stickyBlock,
+      sparkBlock,
+      runsTable,
+    )
+  }
+
   const renderBody = () => {
     switch (tab) {
       case 'live': return renderLive()
@@ -4339,6 +4584,7 @@ function ObservatoryPanel(props: SlotProps) {
       case 'f9': return renderExperienceBank()
       case 'f10': return renderDefenseEvents()
       case 'f11': return renderPreflight()
+      case 'f12': return renderSessionTrend()
       default: return null
     }
   }
@@ -4632,7 +4878,7 @@ export function apply(ctx: ClientContext): void {
       ),
     )
 
-    // F1–F11: runtime observatory board (order 91, below the dashboard's 90 so
+    // F1–F12: runtime observatory board (order 91, below the dashboard's 90 so
     // its collapsed header never occludes the main convergence dashboard).
     slotsSvc.inject('conversation.input.dock', () =>
       slotsSvc?.register(
