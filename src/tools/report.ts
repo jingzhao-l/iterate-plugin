@@ -22,9 +22,10 @@
  */
 
 import { existsSync, readFileSync } from 'node:fs'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
+import { writeTextAtomic } from '../atomic-fs.ts'
 import { resolveProjectRootForExec } from '../config-loader.ts'
 import { iterateDir, transcriptPath } from '../paths.ts'
 import { readQualityGate } from './quality-store.ts'
@@ -217,7 +218,9 @@ export function registerReportTool(ctx: { tools: { register: (def: ReturnType<ty
             const dir = iterateDir(projectRoot)
             mkdirSync(dir, { recursive: true })
             reportPath = `${dir}/report.${format === 'sarif' ? 'sarif' : format === 'json' ? 'json' : 'md'}`
-            writeFileSync(reportPath, content, 'utf-8')
+            // Atomic write (tmp + rename + fsync) so a crash mid-write never
+            // leaves a truncated report for the observatory / CI consumer.
+            writeTextAtomic(reportPath, content)
             written = true
           } catch (err) {
             return {

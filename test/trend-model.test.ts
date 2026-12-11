@@ -308,7 +308,10 @@ describe('computeTrendSummary', () => {
       summary.weakDimensions.map((d) => [d.dimension, d.streak, d.runs]),
       [
         ['security', 2, 2],
-        ['correctness', 1, 2],
+        // `correctness` was warn in the newest point but pass in the previous
+        // one: the terminating pass point must NOT count toward `runs` (it is
+        // "points it was not pass in") — only the one warn point counts.
+        ['correctness', 1, 1],
       ],
     )
   })
@@ -333,6 +336,33 @@ describe('computeTrendSummary', () => {
       }),
     ])
     assert.deepEqual(summary.weakDimensions, [])
+  })
+
+  it('stops counting runs at a pass point (pass is never a failing run)', () => {
+    // security: fail, warn, fail, then pass — the newest three are non-pass
+    // (runs=3, streak=3); the terminating pass point must not be counted.
+    const summary = computeTrendSummary([
+      run('a', 1, {
+        gate: { status: 'pass', score: 95, verificationPassRate: 100,
+          dimensions: [{ dimension: 'security', score: 95, status: 'pass', convergenceRate: 100 }] },
+      }),
+      run('b', 2, {
+        gate: { status: 'fail', score: 40, verificationPassRate: 0,
+          dimensions: [{ dimension: 'security', score: 40, status: 'fail', convergenceRate: 0 }] },
+      }),
+      run('c', 3, {
+        gate: { status: 'warn', score: 70, verificationPassRate: 60,
+          dimensions: [{ dimension: 'security', score: 70, status: 'warn', convergenceRate: 50 }] },
+      }),
+      run('d', 4, {
+        gate: { status: 'fail', score: 50, verificationPassRate: 40,
+          dimensions: [{ dimension: 'security', score: 50, status: 'fail', convergenceRate: 20 }] },
+      }),
+    ])
+    assert.deepEqual(
+      summary.weakDimensions.map((d) => [d.dimension, d.streak, d.runs]),
+      [['security', 3, 3]],
+    )
   })
 
   it('caps the sparkline series to the newest points, oldest first', () => {

@@ -8,7 +8,7 @@
 
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -309,6 +309,24 @@ describe('iterate_report tool — fence format', () => {
       const body = written.split('\n').slice(1, -2).join('\n')
       const doc = JSON.parse(body) as { findings: unknown[] }
       assert.equal(doc.findings.length, 2)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('writes the report atomically (no temp litter after the swap)', async () => {
+    const tool = captureReportTool()
+    const root = seedProject()
+    try {
+      const res = (await tool({ format: 'markdown', write: true, path: root })) as Record<string, unknown>
+      assert.equal(res.ok, true)
+      assert.equal(res.written, true)
+      // A crash-safe atomic write must leave no `.tmp-` staging file behind
+      // (tmp + fsync + rename), and the report must be fully readable.
+      const leftovers = readdirSync(join(root, '.iterate')).filter((n) => n.includes('.tmp-'))
+      assert.deepEqual(leftovers, [])
+      const written = readFileSync(String(res.reportPath), 'utf-8')
+      assert.ok(written.length > 0)
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

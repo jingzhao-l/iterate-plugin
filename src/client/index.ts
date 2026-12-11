@@ -160,6 +160,11 @@ import {
   registerReportFence,
   toIterateFence,
 } from './fence.ts'
+// v3.24: iterate actions on the user message that starts a turn (dsh
+// 0.2.3-alpha.4 `conversation.chat.user-actions` list slot). Pure descriptor
+// + instruction resolution are unit-tested in user-actions.test.ts; the
+// component below renders the copy-able action buttons.
+import { USER_ACTIONS, instructionForUserAction, type UserActionId } from './user-actions.ts'
 import { noteSession, primeSession, readSession, readSessionById, subscribeSession } from './session-cache.ts'
 // v3.14: right-click menu contributions (dsh 0.2.2-alpha.3 unified context menus).
 import {
@@ -750,6 +755,46 @@ const ITERATE_CSS = `
 }
 @media (prefers-reduced-motion: reduce) {
   .iterate-session-indicator { animation: none; }
+}
+
+/* v3.24: iterate actions on the user message that starts a turn
+   (conversation.chat.user-actions). Compact icon buttons matching the host's
+   message action row; the tooltip carries the bilingual label. */
+.iterate-user-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.iterate-user-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  -webkit-appearance: none;
+  appearance: none;
+}
+@media (hover: hover) {
+  .iterate-user-action:hover {
+    background: var(--dsw-alias-background-hover);
+    color: var(--dsw-alias-label-primary);
+  }
+}
+.iterate-user-action:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 1px;
+}
+.iterate-user-action[data-copied] {
+  color: var(--dsw-alias-state-success-primary);
+}
+.iterate-user-action[data-copy-error] {
+  color: var(--dsw-alias-state-error-primary);
 }
 
 /* Convergence-completed progress fill */
@@ -4793,6 +4838,86 @@ const LangProgress = withLang(ProgressCapsule)
 const LangSettings = withLang(SettingsPanel)
 const LangComposerHint = withLang(ComposerHint)
 const LangSessionIndicator = withLang(SessionRunIndicator)
+const LangUserMessageActions = withLang(UserMessageActions)
+
+/**
+ * v3.24 — iterate actions on the user message that starts a turn (dsh
+ * `conversation.chat.user-actions` list slot).
+ *
+ * Renders a compact icon-action row on every durable user message: preflight,
+ * recompute the quality gate, pull the disk snapshot. Every button only ever
+ * *copies an instruction* — the model then runs the matching tool through the
+ * normal approval gate, so a user action can never bypass the `tools/pre-execute`
+ * gate or write to disk on click. A synthetic projection (no durable message id)
+ * renders nothing; a host that predates the slot never declares it, so the
+ * inject is a no-op and the host's built-in action row stays intact.
+ */
+function UserMessageActions(props: SlotProps): React.ReactElement | null {
+  const session = useSessionSnapshot()
+  const [copied, setCopied] = React.useState<string | null>(null)
+  const [copyFailed, setCopyFailed] = React.useState<string | null>(null)
+  // A synthetic projection has no durable message id — no actions for it.
+  const messageId = props && typeof props.messageId === 'string' && props.messageId ? props.messageId : null
+  if (messageId === null) return null
+  const lang = getLang()
+  // The recompute-gate instruction carries a session-derived `compute` payload
+  // (never fabricated); when the session has no transcript yet it falls back to
+  // the bare `{operation:"compute"}` form the builder emits.
+  const manifest = latestTranscript(session)
+  const computeInput = manifest
+    ? deriveQualityGateComputeInput(
+        manifest as unknown as Record<string, unknown> | null | undefined,
+        latestQualityGate(session) as unknown as Record<string, unknown> | null | undefined,
+      )
+    : undefined
+  const copyAction = (id: UserActionId, zh: string): void => {
+    const text = instructionForUserAction(id, computeInput)
+    void copyText(text).then((ok) => {
+      if (ok) {
+        setCopyFailed(null)
+        setCopied(id)
+      } else {
+        setCopied(null)
+        setCopyFailed(zh)
+      }
+    })
+  }
+  return React.createElement(
+    'span',
+    { className: 'iterate-user-actions', 'data-iterate': 'user-actions', role: 'group' },
+    USER_ACTIONS.map((a) => {
+      const isCopied = copied === a.id
+      const isFailed = copyFailed === a.zh
+      const tip = isCopied ? t('已复制') : isFailed ? t('复制失败') : a.tooltip(lang)
+      return React.createElement(
+        'button',
+        {
+          key: a.id,
+          type: 'button',
+          className: 'iterate-user-action',
+          title: tip,
+          'aria-label': tip,
+          'data-copied': isCopied ? '' : undefined,
+          'data-copy-error': isFailed ? '' : undefined,
+          onClick: () => copyAction(a.id, a.zh),
+        },
+        React.createElement(
+          'svg',
+          { width: 16, height: 16, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true' },
+          isCopied
+            ? React.createElement('path', { d: 'M3.5 8.5 L6.5 11.5 L12.5 4.5', stroke: 'currentColor', strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round' })
+            : React.createElement(
+                'path',
+                { d: a.icon, stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' },
+              ),
+          !isCopied && a.icon2
+            ? React.createElement('path', { d: a.icon2, stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' })
+            : null,
+        ),
+      )
+    }),
+  )
+}
 
 /**
  * v3.18 — iterate settings-page navigation icon (dsh 0.2.2-rc.1 capability).
@@ -4951,6 +5076,19 @@ export function apply(ctx: ClientContext): void {
       slotsSvc?.register(
         { name: 'conversation.session.panel.indicator', id: 'iterate-run-indicator', order: 30 },
         (props) => React.createElement(LangSessionIndicator, props),
+      ),
+    )
+
+    // v3.24: iterate actions on the user message that starts a turn (dsh
+    // 0.2.3-alpha.4 `conversation.chat.user-actions` list slot). Every action
+    // only copies an instruction (the model then runs the tool through the
+    // approval gate — never on click). A host that predates the slot never
+    // declares it, so the inject is a no-op and the host's built-in message
+    // action row stays intact — no crash, no lost data.
+    slotsSvc.inject('conversation.chat.user-actions', () =>
+      slotsSvc?.register(
+        { name: 'conversation.chat.user-actions', id: 'iterate-user-actions', order: 30 },
+        (props) => React.createElement(LangUserMessageActions, props),
       ),
     )
 

@@ -36,6 +36,29 @@ import { sessionCwdOf } from "./working-directory.js";
 export const LIVE_MAX_ENTRIES = 300;
 /** Rewrite the live file when its byte size exceeds this threshold. */
 export const LIVE_MAX_BYTES = 64 * 1024;
+/**
+ * The closed set of live activity types the plugin itself writes (see
+ * {@link classifyTool}). Used to reject hostile / hand-edited feed lines whose
+ * `type` is outside the union — the client colors and groups by `type`, so an
+ * out-of-union value would render as a junk feed entry.
+ */
+export const LIVE_ACTIVITY_TYPES = [
+    'read',
+    'fix',
+    'rollback',
+    'diff',
+    'review',
+    'triage',
+    'checkpoint',
+    'validate',
+    'log',
+    'prune',
+    'info',
+];
+/** True when `value` is one of the known live activity types. */
+export function isLiveActivityType(value) {
+    return typeof value === 'string' && LIVE_ACTIVITY_TYPES.includes(value);
+}
 /** File path of the live NDJSON feed for a project root. */
 export function liveFilePath(projectRoot) {
     return join(projectRoot, '.iterate', 'transcript-live.ndjson');
@@ -178,7 +201,16 @@ export async function readLive(projectRoot) {
                 continue;
             try {
                 const parsed = JSON.parse(line);
-                if (parsed && typeof parsed.ts === 'string' && typeof parsed.type === 'string') {
+                // Full shape guard: `type` must be one of the known union (the client
+                // colors/groups by it), and `tool`/`target` must be strings so a
+                // hand-edited or hostile feed line is dropped instead of rendered as a
+                // junk entry. `ts` is not format-checked (a bad timestamp only affects
+                // display ordering, and the client already degrades it defensively).
+                if (parsed &&
+                    typeof parsed.ts === 'string' &&
+                    isLiveActivityType(parsed.type) &&
+                    typeof parsed.tool === 'string' &&
+                    typeof parsed.target === 'string') {
                     entries.push(parsed);
                 }
             }

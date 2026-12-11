@@ -5,6 +5,73 @@ All notable changes to iterate-plugin will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.24.0] - 2026-12-11
+
+对话用户消息操作 + 四项审计修复：把「开跑前预检 / 复算门禁 / 拉取快照」从观测台与右键
+菜单搬进开启轮次的用户消息（dsh `0.2.3-alpha.4` `conversation.chat.user-actions` 列表槽），
+并修掉代码审计发现的 1 个 MEDIUM + 3 个 LOW 缺口。这是用户今天还拿不到的能力：开跑那一
+条用户消息的图标操作行可以直接复制指令，不必切到 F1–F12 面板或右键菜单。按语义化版本
+是一次 minor（新增一个 UI 槽位贡献，纯增量）。
+
+- **`conversation.chat.user-actions` 新槽位贡献（第 7 个槽 / 第 9 个渲染条目）**：每个
+  持久用户消息的图标操作行（宿主复制 / 分支按钮之间）出现三个 iterate 操作——「预检 /
+  Preflight」、「复算门禁 / Recompute gate」、「拉取快照 / Pull snapshot」。每个按钮只
+  *复制一条指令*，模型再通过常规审批门禁调用对应工具——用户操作永远不直接执行工具，也
+  不在点击时写盘，因此无法绕过 `tools/pre-execute` 审批门（与其它 iterate 按钮同一安全
+  规则）。
+- **安全边界（消息级 action → 工具指令）**：`src/client/user-actions.ts` 纯模块导出
+  `USER_ACTIONS`（本地化描述符，中文键 + 英文条目）与 `instructionForUserAction(id,
+  computeInput?)`（解析到可粘贴指令）。`recompute-gate` 复用会话派生载荷
+  （`deriveQualityGateComputeInput`，与 F8 一键重算同源），无会话时构建器回退裸
+  `{operation:"compute"}` 载荷——从不伪造数据。`preflight` / `pull` 复用既有
+  `buildPreflightInstruction` / `buildDiskSnapshotInstruction`。
+- **防御式设计**：合成投影（无持久消息 id）不渲染任何操作；早于该槽的宿主从不声明它，
+  inject 为 no-op，宿主内置图标操作行原样保留——无崩溃、无数据丢失。操作图标用
+  `aria-label` + `title` 双语 tooltip，悬停 / 聚焦 / 复制成功（✓）/ 复制失败状态齐全。
+- **上游 dsh `0.2.3-alpha.4`（2026-12-05）**：核验 release notes 与槽契约
+  （`packages/client/ui-chat/src/client/contract/slots.ts`：`UserActionOwnerProps` 只含
+  `messageId`；`MessageItem.tsx` 在 `renderSlot('conversation.chat.user-actions',
+  {messageId})` 中把贡献传给 `MessageIconActions` 作为 `extraActions`）。`environment`
+  工具元数据与 Environment 远端执行接口本轮仍不接入（只服务宿主远程执行策略，非用户可
+  感知），留在 DESIGN backlog ①。兼容声明 `dshReleases` 不变（38）。
+- **审计修复（1 MEDIUM + 3 LOW）**：
+  - `src/tools/report.ts`：`iterate_report` 的 `write:true` 由裸 `writeFileSync` 改为
+    `writeTextAtomic`（tmp + fsync + rename），崩溃不再留下截断报告，与 `.iterate/` 其它
+    写入契约对齐。
+  - `src/trend-model.ts`：weak-dimension 的 `runs`（"不是 pass 的点数"）不再把终止的
+    pass 点计进去——接口明示"points it was not pass in"，pass 点既不是失败也不延续
+    streak；修正既有用例并新增"pass 点终止计数"用例。
+  - `src/live.ts`：`readLive` 只接受封闭联合 `LIVE_ACTIVITY_TYPES` 内的 `type`，且
+    `tool` / `target` 必须是字符串——手改或敌意喂入的行被丢弃而不是渲染为垃圾条目
+    （客户端按 `type` 着色分组）。
+  - `src/client/session-cache.ts`：键控 `byId` 会话缓存无上界 → FIFO 上限 64
+    （`MAX_KEYED_SESSIONS`），超限淘汰最旧；新增 `resetSessionCache` 测试钩子。
+- **纯模块共享**：`user-actions.ts` 无 React / DOM / 剪贴板，描述符与指令解析可直接单测；
+  React 渲染在 `client-render.test.ts` 的 jsdom 启动环境覆盖（成功复制 / 剪贴板拒绝 /
+  合成投影空渲染 / 双语 tooltip）。
+
+### Added
+
+- `src/client/user-actions.ts`：`USER_ACTIONS` / `instructionForUserAction` /
+  `UserActionId` / `UserActionDescriptor`。
+- `src/client/index.ts`：`UserMessageActions` + `LangUserMessageActions` 组件、槽位注册
+  `iterate-user-actions`（order 30）、CSS `.iterate-user-actions` / `.iterate-user-action`
+  （含 `@media (hover:hover)`、`focus-visible`、`[data-copied]` / `[data-copy-error]`）。
+- `src/client/live.ts`：`LIVE_ACTIVITY_TYPES` / `isLiveActivityType`。
+- `src/client/session-cache.ts`：`MAX_KEYED_SESSIONS` / `resetSessionCache`。
+- `test/user-actions.test.ts`（6）、`test/session-cache.test.ts`（5），以及
+  report / trend-model / live / client-render 增补。
+
+### Compatibility
+
+- 无破坏性变更：新增一个 UI 槽位贡献，原有 20 个工具与 F1–F12 / 右键 / 观测台行为不变。
+  dsh 基线保持 `0.2.3-alpha.4`（早于该槽的宿主 no-op 降级）。
+
+### Tests
+
+- 新增 21 个单测（user-actions 6、session-cache 5、report +1、trend-model +1、
+  live +1、client-render +5 与既有用例校正），另修正 trend-model 一处错误期望。
+
 ## [3.23.0] - 2026-12-09
 
 跨会话质量趋势档案 + F12 趋势面板（`iterate_trend`）：此前 `.iterate/transcript.json`

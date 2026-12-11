@@ -266,11 +266,11 @@ describe('client bootstrap', () => {
     assert.deepEqual(client.inject, ['slots', 'theme'])
   })
 
-  it('registers all eight render entries across six slots', () => {
+  it('registers all nine render entries across seven slots', () => {
     const slots = boot()
     assert.deepEqual(
       [...slots.keys()].sort(),
-      ['iterate-composer-hint', 'iterate-dashboard', 'iterate-observatory', 'iterate-plugin/fence/iterate-report', 'iterate-progress', 'iterate-run-indicator', 'iterate-settings', 'iterate-turn-tail'],
+      ['iterate-composer-hint', 'iterate-dashboard', 'iterate-observatory', 'iterate-plugin/fence/iterate-report', 'iterate-progress', 'iterate-run-indicator', 'iterate-settings', 'iterate-turn-tail', 'iterate-user-actions'],
     )
   })
 
@@ -299,6 +299,60 @@ describe('client bootstrap', () => {
     for (const id of slots.keys()) {
       assert.doesNotThrow(() => mountSlot(slots, id, { session: {}, turn: {} }), `${id} renders an empty session`)
     }
+  })
+})
+
+describe('UserMessageActions (conversation.chat.user-actions)', () => {
+  it('renders one action button per iterate action for a durable message', () => {
+    const root = mountSlot(boot(), 'iterate-user-actions', { messageId: 'msg_1' })
+    assert.notEqual(root.querySelector('[data-iterate="user-actions"]'), null, 'action row rendered')
+    const buttons = [...root.querySelectorAll('button')]
+    assert.equal(buttons.length, 3)
+  })
+
+  it('renders nothing for a synthetic projection without a durable message id', () => {
+    const root = mountSlot(boot(), 'iterate-user-actions', {})
+    assert.equal([...root.querySelectorAll('button')].length, 0)
+  })
+
+  it('copies the matching instruction on click (success path)', async () => {
+    const written: string[] = []
+    const nav = navigator as unknown as { clipboard?: unknown }
+    const prev = nav.clipboard
+    nav.clipboard = { writeText: (text: string) => { written.push(text); return Promise.resolve() } }
+    try {
+      const root = mountSlot(boot(), 'iterate-user-actions', { messageId: 'msg_1' })
+      // Wrap the click AND the copy promise's .then (setState) in one act so
+      // the state update flushes inside the test environment.
+      await React.act(async () => {
+        ;[...root.querySelectorAll('button')][0]!.click()
+        await new Promise((r) => setTimeout(r, 0))
+      })
+      assert.equal(written.length, 1)
+      assert.match(written[0]!, /iterate_preflight/)
+      const btn = [...root.querySelectorAll('button')][0]!
+      assert.notEqual(btn.getAttribute('data-copied'), null, 'copied state shown')
+    } finally {
+      nav.clipboard = prev
+    }
+  })
+
+  it('reveals the failure when the clipboard refuses (never crashes)', async () => {
+    // jsdom has no clipboard → copyText resolves false → the copy-error state.
+    const root = mountSlot(boot(), 'iterate-user-actions', { messageId: 'msg_1' })
+    await React.act(async () => {
+      ;[...root.querySelectorAll('button')][0]!.click()
+      await new Promise((r) => setTimeout(r, 0))
+    })
+    const btn = [...root.querySelectorAll('button')][0]!
+    assert.notEqual(btn.getAttribute('data-copy-error'), null, 'failure revealed')
+  })
+
+  it('labels the actions with the current locale tooltips', () => {
+    const root = mountSlot(boot(), 'iterate-user-actions', { messageId: 'msg_1' })
+    const buttons = [...root.querySelectorAll('button')]
+    // The harness locale is zh-CN → Chinese tooltips on every action.
+    for (const b of buttons) assert.match(b.getAttribute('title') ?? '', /[\u4e00-\u9fff]/)
   })
 })
 

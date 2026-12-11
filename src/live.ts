@@ -41,6 +41,31 @@ export const LIVE_MAX_ENTRIES = 300
 /** Rewrite the live file when its byte size exceeds this threshold. */
 export const LIVE_MAX_BYTES = 64 * 1024
 
+/**
+ * The closed set of live activity types the plugin itself writes (see
+ * {@link classifyTool}). Used to reject hostile / hand-edited feed lines whose
+ * `type` is outside the union — the client colors and groups by `type`, so an
+ * out-of-union value would render as a junk feed entry.
+ */
+export const LIVE_ACTIVITY_TYPES: ReadonlyArray<LiveActivityEntry['type']> = [
+  'read',
+  'fix',
+  'rollback',
+  'diff',
+  'review',
+  'triage',
+  'checkpoint',
+  'validate',
+  'log',
+  'prune',
+  'info',
+]
+
+/** True when `value` is one of the known live activity types. */
+export function isLiveActivityType(value: unknown): value is LiveActivityEntry['type'] {
+  return typeof value === 'string' && (LIVE_ACTIVITY_TYPES as readonly string[]).includes(value)
+}
+
 /** One live activity record. */
 export interface LiveActivityEntry {
   /** ISO 8601 timestamp of the tool result. */
@@ -212,7 +237,18 @@ export async function readLive(projectRoot: string): Promise<LiveActivityEntry[]
       if (!line.trim()) continue
       try {
         const parsed = JSON.parse(line) as LiveActivityEntry
-        if (parsed && typeof parsed.ts === 'string' && typeof parsed.type === 'string') {
+        // Full shape guard: `type` must be one of the known union (the client
+        // colors/groups by it), and `tool`/`target` must be strings so a
+        // hand-edited or hostile feed line is dropped instead of rendered as a
+        // junk entry. `ts` is not format-checked (a bad timestamp only affects
+        // display ordering, and the client already degrades it defensively).
+        if (
+          parsed &&
+          typeof parsed.ts === 'string' &&
+          isLiveActivityType(parsed.type) &&
+          typeof parsed.tool === 'string' &&
+          typeof parsed.target === 'string'
+        ) {
           entries.push(parsed)
         }
       } catch {

@@ -21,8 +21,9 @@
  * never fail because a run was partial.
  */
 import { existsSync, readFileSync } from 'node:fs';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { defineTool } from '@deepseek-ai/dsh-tools';
+import { writeTextAtomic } from "../atomic-fs.js";
 import { resolveProjectRootForExec } from "../config-loader.js";
 import { iterateDir, transcriptPath } from "../paths.js";
 import { readQualityGate } from "./quality-store.js";
@@ -216,7 +217,9 @@ export function registerReportTool(ctx) {
                     const dir = iterateDir(projectRoot);
                     mkdirSync(dir, { recursive: true });
                     reportPath = `${dir}/report.${format === 'sarif' ? 'sarif' : format === 'json' ? 'json' : 'md'}`;
-                    writeFileSync(reportPath, content, 'utf-8');
+                    // Atomic write (tmp + rename + fsync) so a crash mid-write never
+                    // leaves a truncated report for the observatory / CI consumer.
+                    writeTextAtomic(reportPath, content);
                     written = true;
                 }
                 catch (err) {

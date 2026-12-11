@@ -379,8 +379,11 @@ export function computeTrendSummary(rawRuns: unknown, opts: { limit?: number } =
         const point = ascending[i]!
         const match = point.gate.dimensions.find((d) => d.dimension === dim.dimension)
         if (!match) break
-        runs += 1
+        // A pass point terminates the walk and is NOT counted: `runs` is
+        // "points it was not pass in" and `streak` is "consecutive non-pass",
+        // so a terminating pass must neither be counted nor extend the streak.
         if (match.status === 'pass') break
+        runs += 1
         if (streak === runs - 1) streak += 1
       }
       weakDimensions.push({

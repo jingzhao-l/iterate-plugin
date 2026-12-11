@@ -42,6 +42,23 @@ let current: CachedSession = null
 /** Keyed store: session identity → last session object the slots saw. */
 const byId = new Map<string, CachedSession>()
 
+/**
+ * Upper bound on keyed session entries. The browser client is long-lived and
+ * a host session object can hold a full conversation snapshot, so an unbounded
+ * `byId` would retain every session the user ever opened in the page. Eviction
+ * is FIFO (Map preserves insertion order); an evicted session simply reads back
+ * as "nothing cached" (`readSessionById` → null) and is re-primed on its next
+ * render, which is the same graceful path a never-rendered session takes.
+ */
+export const MAX_KEYED_SESSIONS = 64
+
+/** Evict the oldest keyed entry when the cache exceeds {@link MAX_KEYED_SESSIONS}. */
+function evictOldestKeyed(): void {
+  if (byId.size <= MAX_KEYED_SESSIONS) return
+  const oldest = byId.keys().next()
+  if (!oldest.done) byId.delete(oldest.value)
+}
+
 const listeners = new Set<() => void>()
 
 /** Extract a session identity from an opaque host-shaped session object. */
@@ -67,7 +84,10 @@ function sessionIdOf(session: CachedSession): string | null {
  */
 export function noteSession(session: CachedSession): void {
   const id = sessionIdOf(session)
-  if (id !== null) byId.set(id, session)
+  if (id !== null) {
+    byId.set(id, session)
+    evictOldestKeyed()
+  }
   if (Object.is(session, current)) return
   current = session
   for (const listener of [...listeners]) listener()
@@ -82,7 +102,21 @@ export function noteSession(session: CachedSession): void {
  */
 export function primeSession(session: CachedSession): void {
   const id = sessionIdOf(session)
-  if (id !== null) byId.set(id, session)
+  if (id !== null) {
+    byId.set(id, session)
+    evictOldestKeyed()
+  }
+}
+
+/**
+ * Clear the keyed session cache and the "current" session. Test-only hook:
+ * the client render harness calls `noteSession(null)` between tests, which
+ * resets `current` but (by design) not `byId` — a stale keyed entry from a
+ * previous test would otherwise leak into the next.
+ */
+export function resetSessionCache(): void {
+  byId.clear()
+  current = null
 }
 
 /** Last published session (or `null` before any session slot has rendered). */

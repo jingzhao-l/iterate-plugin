@@ -126,6 +126,30 @@ test('readLive: tolerates a malformed line without throwing', async () => {
   }
 })
 
+test('readLive: drops lines whose type is outside the known union', async () => {
+  const root = freshRoot()
+  try {
+    const file = liveFilePath(root)
+    await mkdir(join(root, '.iterate'), { recursive: true })
+    await writeFile(
+      file,
+      // Out-of-union type → dropped (the client colors/groups by type).
+      JSON.stringify({ ts: '2026-01-01T00:00:00.000Z', type: 'nonsense', tool: 'x', target: 'a.ts' }) + '\n' +
+      // Missing tool/target strings → dropped (hostile shape).
+      JSON.stringify({ ts: '2026-01-01T00:00:00.000Z', type: 'read' }) + '\n' +
+      // Valid entry → kept.
+      JSON.stringify({ ts: '2026-01-01T00:00:00.000Z', type: 'fix', tool: 'iterate_fix', target: 'b.ts' }) + '\n',
+      'utf-8',
+    )
+    const live = await readLive(root)
+    assert.equal(live.length, 1)
+    assert.equal(live[0]?.type, 'fix')
+    assert.equal(live[0]?.target, 'b.ts')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test('registerLiveCapture: wires the tools/result hook onto the live feed', async () => {
   let captured: unknown = null
   const ctx = {
