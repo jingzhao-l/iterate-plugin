@@ -51,6 +51,10 @@ import {
   normalizeTranscript,
   scanSessionForQualityGate,
   scanSessionForExperienceBank,
+  scanSessionForExperienceMatch,
+  isExperienceMatchResult,
+  normalizeExperienceMatchResult,
+  normalizeExperienceEntry,
   scanSessionForDefenseEvents,
   scanSessionForPreflight,
   normalizePreflightReport,
@@ -98,6 +102,7 @@ import {
   deriveQualityGateComputeInput,
   buildRollbackInstruction,
   buildExperienceListInstruction,
+  buildExperienceMatchInstruction,
   buildDefenseEventsListInstruction,
   buildTriageReadbackInstruction,
   buildConfigFieldInstruction,
@@ -1462,6 +1467,55 @@ describe('transcript live bridge', () => {
     assert.equal(scanSessionForExperienceBank(null), null)
   })
 
+  it('scanSessionForExperienceMatch reads match results and never confuses them with bank results', () => {
+    const matchResult = {
+      ok: true,
+      kind: 'experience',
+      operation: 'match',
+      count: 1,
+      considered: 4,
+      findings: 1,
+      totalHits: 4,
+      matches: [{ findingIndex: 0, score: 84, reasons: ['dimension: correctness'], matchedFields: ['dimension'], entry: singleEntry }],
+    }
+    const session = { toolCalls: [{ tool: 'iterate_experience', result: matchResult }] }
+    const out = scanSessionForExperienceMatch(session) as Record<string, any> | null
+    assert.ok(out)
+    assert.equal(out.operation, 'match')
+    assert.equal(out.count, 1)
+    assert.equal(out.considered, 4)
+    assert.equal(out.findings, 1)
+    assert.equal(out.matches.length, 1)
+    assert.equal(out.matches[0].score, 84)
+    assert.deepEqual(out.matches[0].reasons, ['dimension: correctness'])
+    assert.equal(out.matches[0].entry.id, 'exp-9')
+
+    // A list/add result is a bank result, not a match result — and vice versa.
+    assert.equal(scanSessionForExperienceMatch({ toolCalls: [{ tool: 'iterate_experience', result: listResult }] }), null)
+    assert.equal(scanSessionForExperienceBank(session), null)
+    assert.equal(isExperienceMatchResult(matchResult), true)
+    assert.equal(isExperienceMatchResult(listResult), false)
+    assert.equal(isExperienceMatchResult({ operation: 'match', matches: [] }), false, 'count must be numeric')
+    assert.equal(isExperienceMatchResult({ operation: 'match', count: 0 }), false, 'matches must be an array')
+    assert.equal(isExperienceMatchResult(null), false)
+
+    // Deep fallback + string-encoded result (same traversal as the other scanners).
+    const nested = {
+      toolCalls: [{ tool: 'iterate_experience', result: { ok: true, kind: 'experience', details: matchResult } }],
+    }
+    const loose = scanSessionForExperienceMatch(nested) as Record<string, any> | null
+    assert.ok(loose)
+    assert.equal(loose.matches[0].entry.pattern, singleEntry.pattern)
+    const encoded = {
+      toolCalls: [{ tool: 'iterate_experience', result: JSON.stringify(matchResult) }],
+    }
+    const decoded = scanSessionForExperienceMatch(encoded) as Record<string, any> | null
+    assert.ok(decoded)
+    assert.equal(decoded.matches[0].entry.id, 'exp-9')
+    assert.equal(scanSessionForExperienceMatch({ toolCalls: [] }), null)
+    assert.equal(scanSessionForExperienceMatch(null), null)
+  })
+
   it('scanSessionForDefenseEvents merges record events and keeps type counts', () => {
     const session = {
       toolCalls: [
@@ -2198,6 +2252,51 @@ describe('command-center normalizers (edge inputs)', () => {
     // A `get`/`add` result with a junk entry degrades to an empty list.
     const noEntry = normalizeExperienceBankResult({ operation: 'get', entry: null }) as Record<string, any>
     assert.deepEqual(noEntry.entries, [])
+
+    // The shared entry normalizer backs both bank and match shapes.
+    assert.deepEqual(normalizeExperienceEntry(null), {
+      id: '', timestamp: '', dimension: '', pattern: '', description: '',
+      verifiedFix: '', findingSummary: '', severity: '', hitCount: 0,
+      lastHitAt: null, files: [], tags: [],
+    })
+  })
+
+  it('normalizeExperienceMatchResult tolerates junk matches and clamps scores', () => {
+    const empty = normalizeExperienceMatchResult(null) as Record<string, any>
+    assert.equal(empty.operation, 'match')
+    assert.equal(empty.count, 0)
+    assert.equal(empty.considered, 0)
+    assert.equal(empty.findings, 0)
+    assert.equal(empty.totalHits, 0)
+    assert.deepEqual(empty.matches, [])
+
+    const junk = normalizeExperienceMatchResult({
+      operation: 'match',
+      count: 'many',
+      considered: 7,
+      findings: 'four',
+      matches: [
+        null,
+        { findingIndex: 'x', score: -5, reasons: ['ok', 3], matchedFields: [null], entry: null },
+        { findingIndex: 2, score: 999, reasons: 'bad', matchedFields: ['text'], entry: { id: 'e1', pattern: 'p', hitCount: 'x' } },
+      ],
+    }) as Record<string, any>
+    assert.equal(junk.count, 0)
+    assert.equal(junk.considered, 7)
+    assert.equal(junk.findings, 0)
+    assert.equal(junk.matches.length, 3)
+    assert.equal(junk.matches[0].score, 0)
+    assert.deepEqual(junk.matches[0].reasons, [])
+    assert.equal(junk.matches[0].entry.id, '')
+    assert.equal(junk.matches[1].score, 0, 'negative scores clamp to 0')
+    assert.deepEqual(junk.matches[1].reasons, ['ok', ''])
+    assert.deepEqual(junk.matches[1].matchedFields, [''])
+    assert.equal(junk.matches[2].findingIndex, 2)
+    assert.equal(junk.matches[2].score, 100, 'scores above 100 clamp to 100')
+    assert.deepEqual(junk.matches[2].reasons, [])
+    assert.deepEqual(junk.matches[2].matchedFields, ['text'])
+    assert.equal(junk.matches[2].entry.id, 'e1')
+    assert.equal(junk.matches[2].entry.hitCount, 0)
   })
 
   it('normalizeDefenseEventsResult tolerates junk counts and event elements', () => {
@@ -2609,6 +2708,22 @@ describe('instruction payloads match tool schemas (gap #10)', () => {
     assert.deepEqual(jsonBlockOf(buildDefenseEventsListInstruction()), { operation: 'list' })
     assert.match(buildExperienceListInstruction(), /iterate_experience/)
     assert.match(buildDefenseEventsListInstruction(), /iterate_defense_events/)
+  })
+
+  it('buildExperienceMatchInstruction carries the findings as JSON and never emits an invalid payload', () => {
+    const findings = [
+      { file: 'src/a.ts', line: 12, dimension: 'correctness', severity: 'high', summary: 'null deref' },
+      { file: 'src/b.ts', dimension: 'security', summary: 'header injection' },
+    ]
+    const text = buildExperienceMatchInstruction(findings)
+    assert.match(text, /iterate_experience/)
+    assert.match(text, /match/)
+    assert.deepEqual(jsonBlockOf(text), { operation: 'match', findings })
+
+    // Empty / non-array findings degrade to an empty array, still valid JSON.
+    assert.deepEqual(jsonBlockOf(buildExperienceMatchInstruction([])), { operation: 'match', findings: [] })
+    assert.deepEqual(jsonBlockOf(buildExperienceMatchInstruction(undefined)), { operation: 'match', findings: [] })
+    assert.deepEqual(jsonBlockOf(buildExperienceMatchInstruction('bad' as unknown as unknown[])), { operation: 'match', findings: [] })
   })
 })
 

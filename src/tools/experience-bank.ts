@@ -11,6 +11,8 @@ import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import { resolveProjectRootForExec } from '../config-loader.ts'
 import { withProjectLock } from '../file-lock.ts'
 import { readExperienceBank, writeExperienceBank, searchExperienceEntries, upsertExperience, removeExperience, isValidExperienceId, MAX_EXPERIENCE_ID_LENGTH } from './experience-store.ts'
+import { matchExperiences, normalizeExperienceFinding } from '../experience-match.ts'
+import type { ExperienceFinding } from '../experience-match.ts'
 import { resultHeadline } from './present.ts'
 import type { ExperienceEntryInput } from './experience-store.ts'
 import type { ExperienceEntry } from '../types.ts'
@@ -94,8 +96,10 @@ export function registerExperienceBankTool(ctx: { tools: { register: (def: Retur
       },
       description:
         'Query or extend the experience bank: browse/search historical fixes and patterns, ' +
+        'match current review findings against past experiences (operation:"match"), ' +
         'or record a new verified fix (operation:"add"). ' +
         'List/search/get return matching entries with hit counts, verified fixes, and related context. ' +
+        '"match" ranks bank entries against an array of current findings with a 0–100 similarity score and reasons. ' +
         '"add" upserts an experience entry into .iterate/experience.json — a repeat of the same ' +
         'pattern+dimension increments its hit count instead of duplicating it. ' +
         '"remove" deletes an entry by id (useful for pruning stale or incorrect experiences). ' +
@@ -103,8 +107,8 @@ export function registerExperienceBankTool(ctx: { tools: { register: (def: Retur
       parameters: {
         operation: {
           type: 'string',
-          description: 'Operation: list (browse all), search (by query), get (by id), add (add a new experience), remove (delete by id). Default: list.',
-          enum: ['list', 'search', 'get', 'add', 'remove'],
+          description: 'Operation: list (browse all), search (by query), get (by id), match (rank bank entries against current findings), add (add a new experience), remove (delete by id). Default: list.',
+          enum: ['list', 'search', 'get', 'match', 'add', 'remove'],
         },
         query: {
           type: 'string',
@@ -131,9 +135,25 @@ export function registerExperienceBankTool(ctx: { tools: { register: (def: Retur
             'Experience entry object (required for add). Fields: id (optional), pattern, dimension, description, ' +
             'verifiedFix, findingSummary, severity (critical|high|medium|low), files (string[]), tags (string[]).',
         },
+        findings: {
+          type: 'array',
+          description:
+            'Current review findings to match against the bank (required for match). Each finding may carry ' +
+            'dimension, severity, file (or files), line, summary/message/text/description, ' +
+            'failure_scenario, suggested_fix and tags. Entries without any usable signal are skipped; ' +
+            'an empty array returns an empty match list.',
+        },
+        perFinding: {
+          type: 'integer',
+          description: 'Max matches kept per finding before the global sort (default: 3, cap: 10).',
+        },
+        minScore: {
+          type: 'integer',
+          description: 'Minimum similarity score (0–100) a match must reach (default: 1).',
+        },
         limit: {
           type: 'integer',
-          description: `Max entries to return (default: ${DEFAULT_LIMIT}, cap: ${MAX_LIMIT}).`,
+          description: `Max entries/matches to return (default: ${DEFAULT_LIMIT}, cap: ${MAX_LIMIT}).`,
         },
         path: {
           type: 'string',
@@ -152,6 +172,9 @@ export function registerExperienceBankTool(ctx: { tools: { register: (def: Retur
             count: { type: 'integer' },
             entries: { type: 'json' },
             entry: { type: 'json' },
+            matches: { type: 'json' },
+            considered: { type: 'integer' },
+            findings: { type: 'integer' },
             totalHits: { type: 'integer' },
             added: { type: 'boolean' },
             errors: { type: 'json' },
@@ -176,6 +199,21 @@ export function registerExperienceBankTool(ctx: { tools: { register: (def: Retur
           }
           if (value.operation === 'remove') {
             return [{ type: 'text', text: `Removed experience entry. Bank now holds ${value.count ?? 0} entries (${value.totalHits ?? 0} cumulative hits).` }]
+          }
+          if (value.operation === 'match') {
+            const matches = (value.matches as unknown as Array<{ findingIndex: number; score: number; reasons: string[]; entry: ExperienceEntry }> | undefined) ?? []
+            if (matches.length === 0) {
+              return [{ type: 'text', text: `No experience matches (considered ${value.considered ?? 0} entries for ${value.findings ?? 0} finding(s)).` }]
+            }
+            const lines = [
+              `Found ${matches.length} experience match(es) (considered ${value.considered ?? 0} entries for ${value.findings ?? 0} finding(s))`,
+              '',
+              ...matches.map((m) => {
+                const reasons = Array.isArray(m.reasons) && m.reasons.length > 0 ? ` — ${m.reasons.join('; ')}` : ''
+                return `[${m.score}] finding #${m.findingIndex} → ${m.entry.id}: ${m.entry.pattern}${reasons}`
+              }),
+            ]
+            return [{ type: 'text', text: lines.join('\n') }]
           }
           if (value.operation === 'get' && value.entry) {
             const entry = value.entry as unknown as ExperienceEntry
@@ -324,6 +362,59 @@ export function registerExperienceBankTool(ctx: { tools: { register: (def: Retur
             operation: 'get',
             count: 1,
             entry: entry as unknown as JsonValue,
+            totalHits: bank.totalHits ?? 0,
+          }
+        }
+
+        if (operation === 'match') {
+          const rawFindings = args.findings
+          if (!Array.isArray(rawFindings)) {
+            return {
+              ok: false,
+              kind: 'experience',
+              operation: 'match',
+              error: 'findings is required for match (an array of finding objects)',
+            }
+          }
+          const normalizedFindings: ExperienceFinding[] = []
+          const originIndices: number[] = []
+          for (let i = 0; i < rawFindings.length; i += 1) {
+            const finding = normalizeExperienceFinding(rawFindings[i])
+            if (finding) {
+              normalizedFindings.push(finding)
+              originIndices.push(i)
+            }
+          }
+          if (rawFindings.length > 0 && normalizedFindings.length === 0) {
+            return {
+              ok: false,
+              kind: 'experience',
+              operation: 'match',
+              error: 'findings must contain at least one usable finding object (dimension, file, or text)',
+            }
+          }
+          const bank = readExperienceBank(projectRoot)
+          let entries = bank.entries
+          if (typeof args.dimension === 'string' && args.dimension) {
+            entries = entries.filter((e) => e.dimension === args.dimension)
+          }
+          if (Array.isArray(args.tags) && args.tags.length > 0) {
+            entries = entries.filter((e) => args.tags!.every((t: string) => Array.isArray(e.tags) && e.tags.includes(t)))
+          }
+          const matches = matchExperiences(entries, normalizedFindings, {
+            limit,
+            perFinding: typeof args.perFinding === 'number' ? args.perFinding : undefined,
+            minScore: typeof args.minScore === 'number' ? args.minScore : undefined,
+          }).map((m) => ({ ...m, findingIndex: originIndices[m.findingIndex] ?? m.findingIndex }))
+
+          return {
+            ok: true,
+            kind: 'experience',
+            operation: 'match',
+            count: matches.length,
+            matches: matches as unknown as JsonValue,
+            considered: entries.length,
+            findings: normalizedFindings.length,
             totalHits: bank.totalHits ?? 0,
           }
         }

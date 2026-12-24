@@ -76,6 +76,7 @@ import {
   normalizeTranscript,
   scanSessionForQualityGate,
   scanSessionForExperienceBank,
+  scanSessionForExperienceMatch,
   scanSessionForDefenseEvents,
   scanSessionForPreflight,
   buildPreflightInstruction,
@@ -117,6 +118,7 @@ import {
   deriveQualityGateComputeInput, // v3.17: manifest → compute input reducer
   buildTriageReadbackInstruction, // #7: close the write-back loop
   buildExperienceListInstruction, // #3/#10: JSON list payload for F9
+  buildExperienceMatchInstruction, // v3.25: rank current findings against the bank
   buildDefenseEventsListInstruction, // #3/#10: JSON list payload for F10
   buildConfigFieldInstruction, // #8: field → iterate_config write instruction
   configFieldByKey, // #8: field lookup for the settings picker
@@ -443,6 +445,25 @@ interface ObsExperienceResult {
   totalHits?: number
   added?: boolean
   entries?: ObsExperienceEntry[]
+}
+
+/** One ranked historical match for a current finding (v3.25). */
+interface ObsExperienceMatch {
+  findingIndex?: number
+  score?: number
+  reasons?: string[]
+  matchedFields?: string[]
+  entry?: ObsExperienceEntry
+}
+
+/** Latest `iterate_experience` match result scanned out of the session stream. */
+interface ObsExperienceMatchResult {
+  operation?: string
+  count?: number
+  considered?: number
+  findings?: number
+  totalHits?: number
+  matches?: ObsExperienceMatch[]
 }
 
 interface ObsDefenseEvent {
@@ -2675,6 +2696,12 @@ function latestExperienceBank(session: unknown): ObsExperienceResult | null {
   return scanSessionForExperienceBank(session) as ObsExperienceResult | null
 }
 
+/** Find the latest experience match result inside a session snapshot. */
+function latestExperienceMatch(session: unknown): ObsExperienceMatchResult | null {
+  if (!session) return null
+  return scanSessionForExperienceMatch(session) as ObsExperienceMatchResult | null
+}
+
 /** Find the latest defense-events result inside a session snapshot. */
 function latestDefenseEvents(session: unknown): ObsDefenseResult | null {
   if (!session) return null
@@ -2726,6 +2753,7 @@ function ObservatoryPanel(props: SlotProps) {
   // v3.1+: command-center data scanned straight out of the session stream.
   const qualityGate = latestQualityGate(session)
   const experienceBank = latestExperienceBank(session)
+  const experienceMatch = latestExperienceMatch(session)
   const defenseEvents = latestDefenseEvents(session)
   const preflight = latestPreflight(session)
   // v3.23: cross-session quality trend (F12) scanned from `iterate_trend` /
@@ -3933,6 +3961,63 @@ function ObservatoryPanel(props: SlotProps) {
         )
       : expEntries
     const pulled = toolCalledInSession(session, 'iterate_experience')
+    // v3.25: match the bank against the current transcript findings. Disabled
+    // when the session carries none, with a title explaining why instead of
+    // copying an instruction that could only send an empty array.
+    const matchFindings = manifest && Array.isArray(manifest.findings) ? manifest.findings : []
+    const matchInstruction = buildExperienceMatchInstruction(matchFindings)
+    const matchResult = experienceMatch
+    const matchRows = (matchResult && Array.isArray(matchResult.matches) ? matchResult.matches : []).map((m, i) => {
+      const entry = m.entry || {}
+      const score = typeof m.score === 'number' && Number.isFinite(m.score) ? Math.round(m.score) : 0
+      const reasons = (m.reasons || []).filter((r) => typeof r === 'string' && r.length > 0)
+      const adoptInstruction = tf(`请调用 \`iterate_experience\` 采纳经验并应用已验证修法：\n\n\`\`\`json\n{a0}\n\`\`\``, { a0: JSON.stringify({ operation: 'get', id: entry.id }, null, 2) })
+      return React.createElement('div', { key: `exp-match-${i}`, className: 'iterate-obs-block' },
+        React.createElement('div', { className: 'iterate-obs-block-head' },
+          React.createElement('span', { className: 'iterate-obs-chip', 'data-status': score >= 70 ? 'pass' : undefined }, tf(`评分 {a0}`, { a0: score })),
+          React.createElement('span', { className: 'iterate-obs-chip' }, tf(`发现 #{a0}`, { a0: typeof m.findingIndex === 'number' ? m.findingIndex : i })),
+          React.createElement('span', {}, String(entry.pattern || entry.id || '?')),
+          React.createElement('span', { className: 'iterate-exp-hit' }, tf(`命中 {a0} 次`, { a0: entry.hitCount ?? 0 })),
+        ),
+        React.createElement('div', { className: 'iterate-obs-block-body' },
+          reasons.length > 0
+            ? React.createElement('div', { className: 'iterate-obs-msg' }, tf(`理由：{a0}`, { a0: reasons.join(' · ') }))
+            : null,
+          React.createElement('div', { className: 'iterate-obs-msg' }, String(entry.description || '')),
+          React.createElement('div', { className: 'iterate-obs-bar', style: { marginTop: 6 } },
+            entry.verifiedFix
+              ? React.createElement('button', {
+                  className: 'iterate-btn', 'data-primary': '', 'data-copied': copiedKey === `exp-match-adopt-${i}` ? '' : undefined,
+                  onClick: () => copyInstruction(`exp-match-adopt-${i}`, adoptInstruction),
+                  title: t('复制采纳指令（查询该经验并应用到当前上下文）'),
+                }, copiedKey === `exp-match-adopt-${i}` ? t('已复制') : t('采纳'))
+              : null,
+          ),
+        ),
+      )
+    })
+    const matchSection = matchResult
+      ? React.createElement('div', { style: { marginBottom: 10 } },
+          React.createElement('div', { className: 'iterate-obs-bar', style: { marginBottom: 6 } },
+            React.createElement('b', {}, t('匹配结果')),
+            React.createElement('span', { className: 'iterate-obs-head-meta' },
+              tf(`{a0} 条（比较 {a1} 条经验、{a2} 个发现）`, {
+                a0: matchRows.length,
+                a1: typeof matchResult.considered === 'number' ? matchResult.considered : 0,
+                a2: typeof matchResult.findings === 'number' ? matchResult.findings : 0,
+              }),
+            ),
+          ),
+          matchRows.length > 0
+            ? React.createElement('div', {}, ...matchRows)
+            : React.createElement('div', { className: 'iterate-obs-empty' },
+                tf(`未匹配到相似的历史经验（已比较 {a0} 条经验、{a1} 个发现）。`, {
+                  a0: typeof matchResult.considered === 'number' ? matchResult.considered : 0,
+                  a1: typeof matchResult.findings === 'number' ? matchResult.findings : 0,
+                }),
+              ),
+        )
+      : null
 
     const resultRows = visible.map((e, i) => {
       const adoptInstruction = tf(`请调用 \`iterate_experience\` 采纳经验并应用已验证修法：\n\n\`\`\`json\n{a0}\n\`\`\``, { a0: JSON.stringify({ operation: 'get', id: e.id }, null, 2) })
@@ -3967,6 +4052,14 @@ function ObservatoryPanel(props: SlotProps) {
           title: t('复制列出经验指令（含 JSON 参数）'),
         }, copiedKey === 'exp-list' ? t('已复制') : t('列出经验')),
         React.createElement('button', {
+          className: 'iterate-btn', 'data-copied': copiedKey === 'exp-match' ? '' : undefined,
+          disabled: matchFindings.length === 0,
+          onClick: () => copyInstruction('exp-match', matchInstruction),
+          title: matchFindings.length === 0
+            ? t('当前 transcript 没有可匹配的发现')
+            : t('复制匹配指令：把当前评审发现与经验库历史经验逐条比对评分'),
+        }, copiedKey === 'exp-match' ? t('已复制') : t('匹配当前发现')),
+        React.createElement('button', {
           className: 'iterate-btn', 'data-copied': copiedKey === 'exp-snapshot' ? '' : undefined,
           onClick: () => copyInstruction('exp-snapshot', pullInstruction),
           title: t('复制拉取磁盘快照指令：把 .iterate/ 下的经验银行等产物回显进会话'),
@@ -3988,6 +4081,7 @@ function ObservatoryPanel(props: SlotProps) {
           title: t('复制搜索指令'),
         }, copiedKey === 'exp-search' ? t('已复制') : t('搜索')),
       ),
+      matchSection,
       resultRows.length > 0
         ? React.createElement('div', {}, ...resultRows)
         : expEntries.length > 0

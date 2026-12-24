@@ -210,6 +210,7 @@ describe('iterate_experience concurrency safety', () => {
     assert.equal(tool.isConcurrencySafe({ operation: 'list' }), true)
     assert.equal(tool.isConcurrencySafe({ operation: 'search' }), true)
     assert.equal(tool.isConcurrencySafe({ operation: 'get' }), true)
+    assert.equal(tool.isConcurrencySafe({ operation: 'match' }), true)
     assert.equal(tool.isConcurrencySafe({}), true) // default = list
     assert.equal(tool.isConcurrencySafe({ operation: 'add' }), false)
     assert.equal(tool.isConcurrencySafe({ operation: 'remove' }), false)
@@ -528,6 +529,189 @@ describe('iterate_experience write locking', () => {
     }
   })
 })
+// ─── v3.25: match current findings against the bank ─────────────────────────
+
+describe('iterate_experience match operation', () => {
+  const findingsArgs = {
+    operation: 'match',
+    findings: [
+      { dimension: 'correctness', severity: 'high', file: 'src/f0.ts', line: 3, summary: 'alpha null guard deref' },
+    ],
+  }
+
+  it('ranks bank entries against findings with score, reasons and the matched entry', async () => {
+    const tool = captureTool()
+    const { dir, cleanup } = tempProject()
+    try {
+      seedBank(dir, smallBank)
+      const result = (await tool.execute({ ...findingsArgs, path: dir })) as Record<string, unknown>
+      assert.equal(result.ok, true)
+      assert.equal(result.operation, 'match')
+      assert.equal(result.considered, 4)
+      assert.equal(result.findings, 1)
+      assert.equal(result.totalHits, 4)
+      const matches = result.matches as Array<{ findingIndex: number; score: number; reasons: string[]; matchedFields: string[]; entry: { id: string; pattern: string; hitCount: number; files: string[] } }>
+      assert.equal(result.count, matches.length)
+      assert.ok(matches.length >= 1)
+      assert.equal(matches[0]!.findingIndex, 0)
+      assert.equal(matches[0]!.entry.id, 'exp-seed-0')
+      assert.equal(matches[0]!.entry.pattern, 'alpha null guard')
+      assert.equal(matches[0]!.score, 84)
+      assert.ok(matches[0]!.matchedFields.includes('dimension'))
+      assert.ok(matches[0]!.matchedFields.includes('file'))
+      assert.ok(matches[0]!.reasons.some((r) => /dimension: correctness/.test(r)))
+      // Every returned match carries a normalized entry shape.
+      assert.equal(typeof matches[0]!.entry.hitCount, 'number')
+      assert.equal(Array.isArray((matches[0]!.entry as unknown as { files: string[] }).files), true)
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('reports the original array index when invalid findings are skipped', async () => {
+    const tool = captureTool()
+    const { dir, cleanup } = tempProject()
+    try {
+      seedBank(dir, smallBank)
+      const result = (await tool.execute({
+        operation: 'match',
+        path: dir,
+        findings: [
+          null,
+          'not an object',
+          { dimension: 'correctness', file: 'src/f0.ts', summary: 'alpha null guard deref' },
+          {},
+        ],
+      })) as Record<string, unknown>
+      assert.equal(result.ok, true)
+      assert.equal(result.findings, 1, 'only the one usable finding is counted')
+      const matches = result.matches as Array<{ findingIndex: number; entry: { id: string } }>
+      assert.ok(matches.length >= 1)
+      assert.equal(matches[0]!.findingIndex, 2, 'the match points at the caller original index')
+      assert.equal(matches[0]!.entry.id, 'exp-seed-0')
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('validates findings: missing/non-array/all-invalid error, empty array is a no-op', async () => {
+    const tool = captureTool()
+    const { dir, cleanup } = tempProject()
+    try {
+      seedBank(dir, smallBank)
+      const omitted = (await tool.execute({ operation: 'match', path: dir })) as Record<string, unknown>
+      assert.equal(omitted.ok, false)
+      assert.equal(omitted.operation, 'match')
+      assert.match(omitted.error as string, /findings is required for match/)
+      // Non-array values are rejected by the argument schema before execute.
+      for (const bad of [null, 'text', 42, { dimension: 'correctness' }]) {
+        await assert.rejects(() => tool.execute({ operation: 'match', path: dir, findings: bad }), /"findings" must be an array/)
+      }
+
+      const allInvalid = (await tool.execute({
+        operation: 'match', path: dir, findings: [null, {}, [], 'x'],
+      })) as Record<string, unknown>
+      assert.equal(allInvalid.ok, false)
+      assert.equal(allInvalid.operation, 'match')
+      assert.match(allInvalid.error as string, /at least one usable finding/)
+
+      const empty = (await tool.execute({ operation: 'match', path: dir, findings: [] })) as Record<string, unknown>
+      assert.equal(empty.ok, true)
+      assert.equal(empty.operation, 'match')
+      assert.equal(empty.count, 0)
+      assert.deepEqual(empty.matches, [])
+      assert.equal(empty.considered, 4)
+      assert.equal(empty.findings, 0)
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('applies dimension and tag filters before matching', async () => {
+    const tool = captureTool()
+    const { dir, cleanup } = tempProject()
+    try {
+      seedBank(dir, smallBank)
+      const byDimension = (await tool.execute({
+        operation: 'match',
+        path: dir,
+        dimension: 'security',
+        findings: [{ dimension: 'correctness', file: 'src/f0.ts', summary: 'alpha null guard deref' }],
+      })) as Record<string, unknown>
+      assert.equal(byDimension.ok, true)
+      assert.equal(byDimension.considered, 2)
+      for (const m of byDimension.matches as Array<{ entry: { dimension: string } }>) {
+        assert.equal(m.entry.dimension, 'security')
+      }
+
+      const byTag = (await tool.execute({
+        operation: 'match',
+        path: dir,
+        tags: ['t1', 't2'],
+        findings: [{ dimension: 'correctness', file: 'src/f0.ts', summary: 'alpha null guard' }],
+      })) as Record<string, unknown>
+      assert.equal(byTag.considered, 1)
+      const matches = byTag.matches as Array<{ entry: { id: string } }>
+      assert.equal(matches.length, 1)
+      assert.equal(matches[0]!.entry.id, 'exp-seed-2')
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('honours perFinding, minScore and limit', async () => {
+    const tool = captureTool()
+    const { dir, cleanup } = tempProject()
+    try {
+      seedBank(dir, smallBank)
+      const one = (await tool.execute({ ...findingsArgs, path: dir, perFinding: 1 })) as Record<string, unknown>
+      assert.equal(one.count, 1)
+
+      const strict = (await tool.execute({ ...findingsArgs, path: dir, minScore: 95 })) as Record<string, unknown>
+      assert.equal(strict.ok, true)
+      assert.equal(strict.count, 0)
+      assert.deepEqual(strict.matches, [])
+
+      const loose = (await tool.execute({ ...findingsArgs, path: dir, minScore: 0, limit: 2 })) as Record<string, unknown>
+      assert.equal(loose.ok, true)
+      assert.ok((loose.count as number) <= 2)
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('renders matched rows and the no-match state as readable text', async () => {
+    const tool = captureTool()
+    const matchedArgs = { operation: 'match' }
+    const withMatch = tool.render(matchedArgs, {
+      ok: true,
+      operation: 'match',
+      count: 1,
+      considered: 4,
+      findings: 1,
+      matches: [{
+        findingIndex: 0,
+        score: 84,
+        reasons: ['dimension: correctness', 'file: src/f0.ts'],
+        matchedFields: ['dimension', 'file'],
+        entry: { id: 'exp-seed-0', pattern: 'alpha null guard' },
+      }],
+    })
+    assert.equal(withMatch.length, 1)
+    assert.match(withMatch[0]!.text, /Found 1 experience match\(es\) \(considered 4 entries for 1 finding\(s\)\)/)
+    assert.match(withMatch[0]!.text, /\[84\] finding #0 → exp-seed-0: alpha null guard — dimension: correctness; file: src\/f0\.ts/)
+
+    const empty = tool.render(matchedArgs, {
+      ok: true, operation: 'match', count: 0, considered: 4, findings: 1, matches: [],
+    })
+    assert.match(empty[0]!.text, /No experience matches \(considered 4 entries for 1 finding\(s\)\)/)
+
+    const card = tool.presentResult(matchedArgs, { content: withMatch, isError: false })
+    assert.equal(card?.card, 'generic')
+    assert.match(card!.title!, /^Found 1 experience match\(es\)/)
+  })
+})
+
 describe('iterate_experience parameter docs vs implementation (minor 11)', () => {
   it('the id description does not promise add-updates, and top-level id is ignored on add', async () => {
     type ExperienceToolDef = {

@@ -465,6 +465,17 @@ export const EN: Record<string, string> = {
   '」的经验': '”',
   '也可点「列出经验」查询磁盘上的全部历史经验。':
     'You can also click "List experiences" to query every historical entry on disk.',
+  匹配当前发现: 'Match current findings',
+  '复制匹配指令：把当前评审发现与经验库历史经验逐条比对评分':
+    'Copy the match instruction: rank experience-bank entries against the current review findings',
+  '当前 transcript 没有可匹配的发现': 'The current transcript has no findings to match',
+  匹配结果: 'Match results',
+  '{a0} 条（比较 {a1} 条经验、{a2} 个发现）': '{a0} matches (compared {a1} entries against {a2} findings)',
+  '未匹配到相似的历史经验（已比较 {a0} 条经验、{a1} 个发现）。':
+    'No similar historical experiences matched (compared {a0} entries against {a1} findings).',
+  '评分 {a0}': 'Score {a0}',
+  '发现 #{a0}': 'Finding #{a0}',
+  '理由：{a0}': 'Reasons: {a0}',
 
   // ── F10 defense events ───────────────────────────────────────────────────
   '请调用 `iterate_defense_events` 查询防御事件：\n\n```json\n{a0}\n```':

@@ -613,6 +613,128 @@ describe('ObservatoryPanel open-event bridge (v3.14)', () => {
   })
 })
 
+describe('F9 experience match (v3.25)', () => {
+  const finding = { dimension: 'correctness', severity: 'high', file: 'src/a.ts', line: 12, summary: 'alpha null guard deref' }
+
+  const openF9 = (session: Record<string, unknown>, tabLabel = '经验银行'): Rendered => {
+    const panel = mountSlot(boot(), 'iterate-observatory', { session })
+    click(panel.querySelector('.iterate-obs-head'))
+    click(buttonByText(panel, tabLabel))
+    return panel
+  }
+
+  const matchResult = {
+    ok: true,
+    kind: 'experience',
+    operation: 'match',
+    count: 1,
+    considered: 4,
+    findings: 1,
+    totalHits: 4,
+    matches: [{
+      findingIndex: 0,
+      score: 84,
+      reasons: ['dimension: correctness', 'file: src/a.ts'],
+      matchedFields: ['dimension', 'file'],
+      entry: {
+        id: 'exp-1',
+        dimension: 'correctness',
+        pattern: 'missing null guard',
+        description: 'guard values before dereferencing',
+        verifiedFix: 'add an early null guard',
+        hitCount: 3,
+        files: ['src/a.ts'],
+        tags: ['null-safety'],
+      },
+    }],
+  }
+
+  it('disables the match button with an explanatory title when the transcript has no findings', () => {
+    const panel = openF9({ sessionId: 's1', transcript: transcriptFixture() })
+    const matchBtn = buttonByText(panel, '匹配当前发现')
+    assert.ok(matchBtn, 'the match button is offered')
+    assert.notEqual(matchBtn!.getAttribute('disabled'), null, 'disabled without findings')
+    assert.equal(matchBtn!.getAttribute('title'), '当前 transcript 没有可匹配的发现')
+  })
+
+  it('copies a match instruction carrying the transcript findings when enabled', async () => {
+    const written: string[] = []
+    const nav = navigator as unknown as { clipboard?: unknown }
+    const prev = nav.clipboard
+    nav.clipboard = { writeText: (text: string) => { written.push(text); return Promise.resolve() } }
+    try {
+      const panel = openF9({
+        sessionId: 's1',
+        transcript: transcriptFixture({ findings: [finding] }),
+      })
+      const matchBtn = buttonByText(panel, '匹配当前发现')
+      assert.ok(matchBtn)
+      assert.equal(matchBtn!.getAttribute('disabled'), null, 'enabled with findings')
+      assert.match(matchBtn!.getAttribute('title') ?? '', /复制匹配指令/)
+      await React.act(async () => {
+        matchBtn!.click()
+        await new Promise((r) => setTimeout(r, 0))
+      })
+      assert.equal(written.length, 1)
+      assert.match(written[0]!, /iterate_experience/)
+      assert.match(written[0]!, /"operation": "match"/)
+      assert.match(written[0]!, /"findings": \[/)
+      assert.match(written[0]!, /alpha null guard deref/)
+      assert.notEqual(buttonByText(panel, '已复制')?.getAttribute('data-copied'), null, 'copied flash shown')
+    } finally {
+      nav.clipboard = prev
+    }
+  })
+
+  it('renders scored matches with finding index, reasons, entry and adopt action', () => {
+    const panel = openF9({
+      sessionId: 's1',
+      transcript: transcriptFixture({ findings: [finding] }),
+      toolCalls: [{ tool: 'iterate_experience', result: matchResult }],
+    })
+    const html = panel.textContent ?? ''
+    assert.match(html, /匹配结果/)
+    assert.match(html, /1 条（比较 4 条经验、1 个发现）/)
+    assert.match(html, /评分 84/)
+    assert.match(html, /发现 #0/)
+    assert.match(html, /missing null guard/)
+    assert.match(html, /理由：dimension: correctness · file: src\/a\.ts/)
+    assert.match(html, /命中 3 次/)
+    assert.ok(buttonByText(panel, '采纳'), 'adopt action is offered for a match with a verified fix')
+  })
+
+  it('renders an explicit empty state when the match returns zero results', () => {
+    const panel = openF9({
+      sessionId: 's1',
+      transcript: transcriptFixture({ findings: [finding] }),
+      toolCalls: [{
+        tool: 'iterate_experience',
+        result: { ok: true, operation: 'match', count: 0, considered: 4, findings: 1, totalHits: 4, matches: [] },
+      }],
+    })
+    const html = panel.textContent ?? ''
+    assert.match(html, /匹配结果/)
+    assert.match(html, /0 条（比较 4 条经验、1 个发现）/)
+    assert.match(html, /未匹配到相似的历史经验（已比较 4 条经验、1 个发现）。/)
+  })
+
+  it('localizes the match button and result rendering in English', () => {
+    localStorage.setItem('iterate-ui-lang', 'en')
+    const panel = openF9({
+      sessionId: 's1',
+      transcript: transcriptFixture({ findings: [finding] }),
+      toolCalls: [{ tool: 'iterate_experience', result: matchResult }],
+    }, 'Experience bank')
+    const html = panel.textContent ?? ''
+    assert.match(html, /Match current findings/)
+    assert.match(html, /Match results/)
+    assert.match(html, /1 matches \(compared 4 entries against 1 findings\)/)
+    assert.match(html, /Score 84/)
+    assert.match(html, /Finding #0/)
+    assert.match(html, /Reasons: dimension: correctness · file: src\/a\.ts/)
+  })
+})
+
 describe('SettingsPanel', () => {
   it('renders every settings card', () => {
     const html = mountSlot(boot(), 'iterate-settings', {}).textContent ?? ''

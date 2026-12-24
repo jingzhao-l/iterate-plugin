@@ -5,6 +5,105 @@ All notable changes to iterate-plugin will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.25.0] - 2026-12-24
+
+经验匹配（当前发现 × 经验库）+ F9 匹配结果面板 + dsh `0.3.0-rc.4` 兼容迁移（43 个兼容
+版本）。经验银行此前只能「查」——评审过程中面对当前 findings，用户仍要自己逐条搜索历史
+经验并肉眼判断是否同源；本轮把 `iterate_experience` 变成可评分、可排序、可直接采纳的
+匹配面，并在 F9 一键完成「匹配当前发现 → 查看排序结果 → 采纳修法」。按语义化版本是一次
+minor（纯增量新操作 + F9 增量 UI + 兼容窗口扩展）。
+
+- **`iterate_experience` 新增只读 `match` 操作**：传入当前评审 `findings` 数组（接受
+  transcript 的 `ObsFinding` 形状与 `message` / `description` / `text` / `findingSummary`
+  等别名），逐条对经验库历史条目打分 `0–100` 并返回
+  `{findingIndex, score, matchedFields, reasons, entry}`，按分数降序、并依次以发现序号 /
+  命中次数 / id 确定性打破平局。评分权重：维度 35、路径邻近度 25（完全一致）/18（同名文件）
+  /14（祖先-后代路径）/12（共享两段）/6（共享一段）、共享文本重叠 30（含词组加成）、
+  严重度 10、标签 9（每个 3，上限 9）、重复命中加成 5（`floor(hitCount/2)`，上限 5）。
+  `limit`（默认 50，上限 100）、`perFinding`（默认 3，上限 10）、`minScore`（默认 1，
+  0–100）约束输出；`limit: 0` / `perFinding: 0` 明确返回空集而非悄悄夹到 1。可选
+  `dimension` / `tags` 过滤先收窄候选库再评分。`findings` 缺失/非数组/all-invalid 分别给出
+  明确错误（schema 先拦截非数组，execute 兜底校验），空数组是显式 no-op；被跳过的坏
+  finding 仍保留原始 `findingIndex`，调用方可以准确对应回原数组。`match` 只读、并发安全
+  （`isConcurrencySafe` 为 true）。
+- **F9 经验银行新增「匹配当前发现」与匹配结果渲染**：按钮复制预填当前 transcript
+  findings 的 `iterate_experience` `match` 指令（`buildExperienceMatchInstruction`），无
+  findings 时禁用并给出解释性 tooltip；结果回显后（`scanSessionForExperienceMatch` /
+  `normalizeExperienceMatchResult`）内联渲染排序后的匹配卡片——评分芯片（≥70 绿色）、
+  发现序号、模式名、命中次数、理由、描述与一键「采纳」（复制 `operation:"get"` 指令）；
+  零匹配时显示显式空态（已比较多少经验 / 多少发现），绝不显示空白。中英双语齐全
+  （9 个新文案键，`client-i18n` 契约覆盖）。
+- **防御与鲁棒性**：`src/experience-match.ts` 对坏/敌意经验条目、非有限/字符串/NaN
+  选项、非对象 finding 全部做归一与夹取，不抛错且输出恒为有限整数分；`lib/parse.js` 的
+  扫描器与归一器对 junk `matches`、越界分数（夹到 0–100）、坏理由/命中字段容错；
+  `normalizeExperienceEntry` 由银行与匹配扫描共享，两种结果形状不会互相误认（`match`
+  结果不会被 `scanSessionForExperienceBank` 当作银行列表，反之亦然）。
+- **上游 dsh `0.3.0-alpha.1`、`0.3.0-rc.1`–`rc.4`（5 个新发布，release notes 全文逐条
+  核验）**：
+  - **已适配 / 可转化**：工具扩展接口改为可组合的 Native/PTC 注册表——插件只依赖公开
+    `tools.register` / `defineTool` 契约，20 个工具在 `0.3.0-rc.4` 下 typecheck + 全测
+    通过；Session 职责拆分（生命周期 / 数据状态 / 前端投影）与弃用 `Session.create`——
+    插件生产代码使用 `appendPluginRecord` / `pluginRecordOf` 会话记录接口，仅测试夹具改用
+    `ArraySessionData(log, detachedSessionDataService())`；Cordis 升 `4.2.1`（peer 追加
+    `~4.2.1`，devDep `4.2.1`）。
+  - **breaking 逐条 grep 核验（均未使用，不踩坑）**：移除 `agent-loop` 工厂与声明式
+    `agents` 配置（0 命中）；`dsh-session-projection` 状态迁入 `SessionData` /
+    `evaluateState`（0 命中，插件只用会话记录 API）；`ctx.emit()` 聚合抛错（0 命中）；
+    `ctx.deepseekAuth`、`list_agents` 结构化 `agents` 字段、`working_directory` 工具与
+    委派 cwd 参数、`enter_worktree` / `exit_worktree`、`tools.resolve`、`run_code`、
+    `dsh-client-ui-session-status` 读取（均 0 命中）；插件不使用旧插槽 DOM 层级选择器
+    或全局 Hook，客户端仍按防御式 slots + theme 运行。
+  - **不可转化（具体理由，非「无新能力」一句带过）**：
+    `0.3.0-alpha.1` 的 DeepSeek 对话导入/聊天模式、远程设备管理、会话面板统一、侧栏终端
+    交还、子智能体列表加速、会话拖入引用及各项 bugfix 均属宿主 UI/运行时；开发者工具
+    Slot 声明与布局定位、Computer Use、Codex/Claude MCP 导入、CodeMirror 文件预览、
+    `sdk-preset`、PTC 禁用 Node API、AppImage、pi-ai 1.9.0 均为宿主级或域外。
+    `0.3.0-rc.1` 的代码评审页、MCP/CLI 连接器、Web 远程连接、会话状态面板、已读/未读、
+    语音输入/朗读、插件市场 Git 源、会话续跑、时间线、侧栏对话、IM 插件均属独立宿主
+    插件或域外；`directory.browser` 目录选择器插槽（插件无目录选择 UI，项目根由会话
+    cwd 决定）、自动化任务观测数据提交（插件不管理自动化任务，缺少任务身份绑定，
+    与 iterate 闭环域不相关）、进度条开发指引（客户端按钮仅复制指令、不执行长耗时操作）
+    不可转化；`0.3.0-rc.2`（Computer Use 启用入口、CUA 签名、旧 profile `agents`
+    兼容、会话面板展开修复）、`0.3.0-rc.3`（CUA 默认启用与投屏虚拟指针、聊天模式工具
+    隔离与窗口/按键修复）、`0.3.0-rc.4`（Bash 工具 `description` 可省略）均无本插件
+    可消费的插件面新能力。
+  - **可转化但本轮未做（进入 `DESIGN-iterate-plugin.md` §11 backlog，下轮优先）**：
+    `0.3.0-rc.1` 新增的代码评审扩展接口（自定义评审透镜、行内注解、工具栏/文件菜单/
+    评论框操作）可把 iterate findings 与质量门禁直接叠加到宿主代码评审页；侧栏行尾内容
+    插槽可在会话列表行展示 iterate 运行摘要；`cordis_inspect` 可在 F11 预检里补充宿主
+    版本自诊断。这些都需要独立的 UI/集成设计，本轮已交付经验匹配净新增功能，故记录
+    待下轮，不堆叠半成品。
+- **兼容范围**：`dshReleases` 38 → 43（追加 `0.3.0-alpha.1`、`0.3.0-rc.1`、
+  `0.3.0-rc.2`、`0.3.0-rc.3`、`0.3.0-rc.4`），三个 dsh peer 范围同步追加；所有
+  `@deepseek-ai/dsh-*` devDeps 对齐 `0.3.0-rc.4`，`@deepseek-ai/cordis` devDep `4.2.1`
+  （peer 追加 `~4.2.1`）。两份 README 的兼容列表逐字镜像并更新功能/工具/F9 说明。
+
+### Added
+
+- `src/experience-match.ts`：`normalizeExperienceFinding` / `scoreExperienceMatch` /
+  `matchExperiences` 及 `ExperienceFinding` / `ExperienceMatch` / `ExperienceMatchOptions`
+  类型。
+- `src/tools/experience-bank.ts`：`match` 操作（校验、过滤、评分、渲染、presentResult）。
+- `lib/parse.js`：`normalizeExperienceEntry`、`isExperienceMatchResult`、
+  `findExperienceMatchInObject`、`normalizeExperienceMatchResult`、
+  `scanSessionForExperienceMatch`、`buildExperienceMatchInstruction`。
+- `src/client/index.ts` + `src/client/i18n.ts`：F9 匹配按钮、禁用态提示、匹配结果卡片
+  / 零匹配空态 / 采纳按钮与 9 个英文文案条目。
+- `test/experience-match.test.ts` 新套件。
+
+### Compatibility
+
+- 无破坏性变更：`iterate_experience` 新增 `match`（`list`/`search`/`get`/`add`/`remove`
+  行为不变），F9 原有列表/搜索/采纳行为不变。
+- dsh 基线 `0.2.3-alpha.4 → 0.3.0-rc.4`，43 个声明兼容版本。
+
+### Tests
+
+- 全量 `npm test`：1643 pass / 0 fail（新增 34 个用例：experience-match 20、
+  experience-bank `match` 6、parse 3、client-render F9 5）。新增用例覆盖正常路径、
+  异常/敌意输入、边界夹取（limit/perFinding/minScore 0 与上限、分数 0–100）、确定性
+  平局、原始发现索引保持、空 findings 数组 no-op、零匹配渲染、双语渲染与按钮禁用态。
+
 ## [3.24.0] - 2026-12-11
 
 对话用户消息操作 + 四项审计修复：把「开跑前预检 / 复算门禁 / 拉取快照」从观测台与右键
