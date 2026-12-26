@@ -1,9 +1,13 @@
 /**
  * The iterate skill prompt injected into the system prompt.
  *
- * This teaches the model how to write a correct `workflow` script that
- * performs the iterate autonomous closed-loop (or dry-run pure review),
- * using the registered tools via subagents.
+ * Two orchestration routes are taught from the same prompt:
+ *  - legacy (dsh <= 0.3.x): write a correct `workflow` script that performs
+ *    the iterate autonomous closed-loop (or dry-run pure review) using the
+ *    registered tools via subagents (the two canonical ```js scripts below);
+ *  - direct (dsh 0.4+, where the `workflow` tool and structured-output
+ *    `schema` were removed): the parent calls the deterministic iterate tools
+ *    itself and delegates only reviewers / per-file fixers to `subagent`.
  */
 
 export const ITERATE_SKILL_PROMPT = `
@@ -24,17 +28,18 @@ You have the iterate plugin installed, which registers these tools:
 - \`iterate_history\` — inspect the runtime state in detail: decision-log entries and applied fixes (optionally scoped to a round or a fixed file)
 - \`iterate_prune\` — remove stale runtime artifacts (\`.iterate/\` entries). Defaults to a read-only dry-run that reports what WOULD be removed; pass \`dryRun:false\` to actually prune.
 - \`iterate_transcript\` — runtime observatory file (\`.iterate/transcript.json\`). \`read\` fetches the persisted manifest including any steering \`nudge\` for this run's reviewers — and, when the file is missing or malformed, recovers a summary manifest from the session log's run record (returns \`recovered:true\`); \`capture\` (call once after the final report) persists the per-reviewer threads, convergence trend, findings, fixes, checkpoint, per-round validation results (\`validations\`: command + exitCode + allowed + rejectReason), and timeline so the client observatory panel reflects the run, and links the run to the dsh session (\`sessionRecord\`); \`recall\` lists the run records linked to this session (newest first) so a run stays traceable after \`.iterate/\` is wiped; \`nudge\` sets/clears steering text the next round's reviewers read. Purely local, never touches source files.
-- \`iterate_report\` — export the current run as a portable report. \`format:"markdown"\` (default) renders a PR-pasteable report (run header, quality gate, findings, fixes, validations, defense events, experience bank); \`format:"sarif"\` renders a SARIF 2.1.0 log for CI / GitHub Code Scanning (one rule per review dimension, severity → error/warning/note, file+line locations, suggested fix attached). Set \`write:true\` to persist it under \`.iterate/report.md\` / \`.iterate/report.sarif\`; \`lang\` (zh | en) selects the report language. Read-only apart from the optional report file.
+- \`iterate_report\` — export the current run as a portable report. \`format:"markdown"\` (default) renders a PR-pasteable report (run header, quality gate, findings, fixes, validations, defense events, experience bank); \`format:"sarif"\` renders a SARIF 2.1.0 log for CI / GitHub Code Scanning (one rule per review dimension, severity → error/warning/note, file+line locations, suggested fix attached); \`format:"json"\` renders the complete lossless run model; \`format:"html"\` renders a self-contained single-file HTML report (inline CSS, no scripts, no external assets — opens offline in any browser); \`format:"fence"\` wraps the JSON as an interactive \`iterate-report\` chat card. Set \`write:true\` to persist it under \`.iterate/report.md\` / \`.iterate/report.sarif\` / \`.iterate/report.json\` / \`.iterate/report.html\`; \`lang\` (zh | en) selects the report language. Read-only apart from the optional report file.
 - \`iterate_experience\` — experience bank (\`.iterate/experience.json\`): \`list\`/\`search\`/\`get\` recall verified fixes and patterns from past sessions (read the bank before fixing so proven fixes are applied first); \`add\` records a new verified fix — re-adding the same pattern+dimension bumps its hit count instead of duplicating it; \`remove\` deletes a stale or incorrect entry by \`id\` so bad experiences never resurface.
 - \`iterate_quality_gate\` — quality certificate: \`read\` loads the persisted dimension convergence rates / verification pass rate / PASS-FAIL status; \`compute\` recomputes a fresh snapshot from this round's findings + validation results (supply \`findingsByRound\` for real convergence) and persists it to \`.iterate/quality-gate.json\`; \`clear\` removes the persisted certificate to reset a stale gate before a fresh iteration.
 - \`iterate_defense_events\` — defense event stream (\`.iterate/defense-events.json\`): \`list\`/\`counts\` review precondition failures, rollbacks, invariant violations, and falsified assumptions; \`record\` logs a new event when a defense fires. Human-readable labels follow the project \`language\` (en/zh).
 
 ### When to use
-When the user asks to review or iterate on the project (e.g. "review this project", "iterate on error handling", "check the codebase for issues", "dry-run review", "反复审查"), run an iterate **workflow** by calling the \`workflow\` tool.
-- If the user says "review only" / "dry run" / "不要改文件" / "反复审查" → use \`mode: "dry-run"\`.
-- Otherwise → use \`mode: "normal"\`.
+When the user asks to review or iterate on the project (e.g. "review this project", "iterate on error handling", "check the codebase for issues", "dry-run review", "反复审查"):
+- choose the orchestration route with **Orchestration tool selection** below (\`workflow\` tool present → legacy canonical scripts; dsh 0.4+ → Direct Subagent Orchestration Protocol);
+- if the user says "review only" / "dry run" / "不要改文件" / "反复审查" → \`mode: "dry-run"\`;
+- otherwise → \`mode: "normal"\`.
 
-### Workflow script contract
+### Workflow script contract (legacy \`workflow\` tool only)
 Write a plain-JS script (top-level await, ends with \`return <json>\`). Available globals:
 - \`agent(prompt, opts?): Promise<value>\` — spawn a subagent. \`opts.schema\` gives structured output (object-rooted JSON Schema: type/properties/required/additionalProperties/items/enum/const/oneOf only). Resolves \`null\` on child failure. Other opts: \`label\`, \`phase\`. Backend selection (optional): pass \`provider\` (e.g. \`"codex"\`, \`"claude"\`, \`"default"\`) to route the sub-agent to a specific provider backend, and/or \`model\` to pin a model id. When omitted, the sub-agent uses the same provider/model as the parent session.
 - \`parallel(thunks): Promise<value[]>\` — run zero-arg async functions concurrently, await all.
@@ -56,7 +61,104 @@ The user may attach images to the conversation (UI screenshots, error dialogs, d
 - The canonical scripts below read \`args.attachments\` and relay them into every reviewer prompt so reviewers treat the attached visuals as evidence (e.g. "the screenshot in this message shows the broken layout the review should reproduce").
 - If a reviewer needs the images relayed explicitly, it can call \`iterate_context\` with \`attachments\` to get the normalized image descriptions in its context. Never fabricate an attachment — only relay images the user actually attached.
 
-### Dry-run mode workflow (pure review — the ONLY mode that never touches files)
+### Orchestration tool selection (read first)
+Before running the loop, look at the tools actually present in your tool list:
+- **\`workflow\` tool present** (dsh ≤ 0.3.x): you may run one of the two canonical legacy workflow scripts in the sections below through the \`workflow\` tool. They remain the reference implementation of the loop guarantees.
+- **No \`workflow\` tool** (dsh 0.4.0-alpha.1 and newer removed it, and \`subagent\` no longer accepts a structured-output \`schema\`): DO NOT call \`workflow\` and NEVER pass \`schema\` / \`outputSchema\` to any subagent. Follow the **Direct Subagent Orchestration Protocol** below; it implements the same flow with the parent calling deterministic iterate tools and delegating only reviewers and per-file fixers to \`subagent\`.
+- Never call a tool that is not in your tool list. If neither a \`workflow\` tool nor a subagent delegation tool exists, tell the user this host cannot run the iterate loop instead of simulating it.
+
+## Direct Subagent Orchestration Protocol (dsh 0.4+, no \`workflow\` tool)
+
+You (the root agent) are the orchestrator. Deterministic iterate tools run in your own context; only independent read-only reviews and per-file fixes are delegated to subagents. This protocol is the equivalent of the legacy canonical workflow scripts: same order, same fail-closed guarantees, same artifacts.
+
+### Division of responsibility
+- **Parent (you) calls directly** (never delegate these): \`iterate_config\`, \`iterate_review\` (plan / aggregate / meta-review), \`iterate_transcript\` (read / capture), \`iterate_validate\`, \`iterate_decision_log\`, \`iterate_checkpoint\`, \`iterate_quality_gate\`, \`iterate_report\`, \`iterate_experience\`, \`iterate_triage\`, \`iterate_status\`, \`iterate_history\`, \`iterate_defense_events\`.
+- **Reviewer subagent (read-only)**: reads the project with file tools and returns strict JSON findings. It NEVER edits, creates, deletes, or renames files, never runs a mutating git command, and never calls \`iterate_fix\`. All reviewer subagents in a round are independent and start in parallel.
+- **Fixer subagent (normal mode only)**: applies atomic findings for ONE file through \`iterate_fix\` (never edits files directly). One fixer handles all findings for its file serially; different files get different fixers in parallel. Never run two fixers against the same file at once.
+- You never edit project files yourself. Fixers are the ONLY agents allowed to write files; reviewers read only.
+
+### Delegation (\`subagent\`) contract
+Call the \`subagent\` tool (or \`subagent_fork\` when that is the delegation tool exposed; same arguments):
+- \`description\`: 3–5 words for display, in the user's language.
+- \`prompt\`: the complete self-contained task. The child does NOT see this conversation, the plan, or earlier tool results — include everything it needs (schema, scope files, known findings, steering, return contract).
+- \`name\` (optional): deterministic unique short name — lowercase letters, digits, hyphens; starts with a letter; at most 32 chars (e.g. \`rev-quality\`, \`fix-src-app-ts\`). Omitted names default to \`agent-1\`, \`agent-2\`, …; use explicit names when you will need \`send_message\` or to match completion notices to dimensions/files.
+- **Route fields** (\`provider\` / \`model\` / \`reasoning_effort\`): include them ONLY if the \`subagent\` tool schema itself exposes those fields AND you verified the route with \`list_subagent_models\` (no args → authorized providers; \`provider\` → its models; \`provider\` + \`model\` → its reasoning efforts). When in doubt omit them: the child inherits the parent route. Never invent a provider/model id. If the caller passed \`args.subagentProvider\` / \`args.subagentModel\`, honor them only after the same verification.
+- **Never pass** \`schema\`, \`outputSchema\`, \`label\`, \`phase\`, or any workflow-script-only option; they do not exist on \`subagent\` and will be rejected.
+- **Concurrency**: emit all independent reviewer \`subagent\` calls for the round in ONE assistant message so they start together. The default concurrency cap is 8; if a wave exceeds it, launch at most 8 at a time and wait for their completions before the next wave. \`list_agents\` reports \`running/limit\`; never exceed it.
+- **Waiting**: \`subagent\` returns immediately (e.g. \`started subagent <name>\`). The runtime automatically delivers each completion notice (containing the child's final answer unless the child messaged you), and that notice starts a new turn. When you have launched everything and have nothing to do until a notice arrives, END YOUR TURN — do NOT poll \`list_agents\`, sleep, loop, or call \`wait_agent\` repeatedly. Use \`wait_agent({timeout_ms})\` only when you deliberately need to block for pending input (10000–3600000 ms, default 30000; \`timedOut:false\` means input is pending). Use \`send_message({agent,message})\` to steer a running child or continue an idle one (for example to request strict JSON again after a parse failure).
+- Collect every result you need before deciding a round outcome. Track each launched child's name → dimension / file in your own visible notes so completion notices can be matched.
+
+### Strict JSON return contract for reviewers
+Append this to every reviewer prompt (the plan's \`reviewerPrompt\` does not require JSON by itself):
+Reviewer return contract: return ONLY one JSON object and no prose outside it: \`{"findings":[{"dimension":string,"file":string,"line":number,"severity":"critical"|"high"|"medium"|"low","summary":string,"failure_scenario":string,"suggested_fix":string,"is_atomic":boolean}],"readFiles":[string]}\`. You may wrap it in a JSON code fence. Every finding MUST come from a file you actually opened in this session; line 0 means whole-file.
+
+Parent parser (apply identically to every child answer):
+1. Take the child's final answer text (from its completion notice or a message).
+2. Strip whitespace and an optional surrounding JSON code fence (triple backticks with optional \`json\`).
+3. If prose still surrounds it, extract the first balanced \`{...}\` object using string-aware brace matching (ignore braces inside JSON strings).
+4. \`JSON.parse\` it. Shape check: \`findings\` is an array of objects; \`readFiles\` is an array of strings when present.
+5. On parse or shape failure, send ONE \`send_message\` to that named child: \`Your answer was not valid JSON. Return ONLY the strict JSON object {"findings":[...],"readFiles":[...]} with no prose.\` Wait for its next completion notice and parse once more. If it is still unusable, drop that child's result and count that reviewer as failed.
+6. Valid JSON whose individual findings are malformed is still passed to \`iterate_review aggregate\`, which applies schema validation and reports \`schemaValidation\`; never hand-filter findings yourself.
+
+### Reviewer prompt contents
+Start from the plan's full \`reviewerPrompt\` for the dimension (it already carries the goal, scope, coverage inventory, evidence rule, mode constraint and output language — keep all of it verbatim), then append:
+- this round's steering text from \`iterate_transcript({operation:"read"})\`, if any ("STEERING — read this first: …");
+- user-attached image metadata (\`args.attachments\`), if any — the descriptions are evidence to weigh;
+- "Already-known findings (do NOT re-report these; report NEW issues only):" followed by the JSON of the cumulative deduped findings from the last accepted aggregate (empty on round 1; in normal mode pass the \`architectural\` findings accumulated so far);
+- the strict JSON return contract above.
+No reviewer call ever takes a schema argument.
+
+### Dry-run sequence (\`mode: "dry-run"\` — pure review, never touches files)
+1. Parent: \`iterate_review({operation:"plan", mode:"dry-run", ...(maxRounds ? {maxReviewRounds:maxRounds} : {})})\`. If no plan with a dimensions array comes back, abort with the tool error. Record \`dims = plan.dimensions.map(d => d.id)\`, \`maxRounds = plan.maxReviewRounds\`, \`knownIntentional = plan.knownIntentional || []\`.
+2. For round \`r = 1 … maxRounds\`:
+   a. Parent: \`iterate_transcript({operation:"read"})\` → capture \`nudge?.text\` as this round's steering. Re-read every round: a nudge written mid-run must reach the next round.
+   b. Launch one reviewer \`subagent\` per dimension in ONE assistant message (wave at 8 if needed) with the prompt above. Parse every answer with the strict JSON contract.
+   c. Build \`thisRound = {round:r, findings:[collected findings], readFiles:[collected readFiles]}\`. \`reviewersOk\` is true when at least one child returned a usable object (a wave in which every child failed is false).
+   d. Parent: \`iterate_review({operation:"aggregate", mode:"dry-run", rounds, maxReviewRounds:maxRounds, knownIntentional})\` → \`agg\`. If the last entry of \`agg.schemaValidation\` has \`valid:false\`, the just-finished round failed schema validation.
+   e. Retry loop: while schema-invalid and attempts < 3, re-run step b for the SAME round slot with the strict-JSON nudge appended ("STRICT JSON REQUIRED: your previous output failed schema validation. Return ONLY a JSON object … with every finding field"), replace \`rounds[roundSlot]\`, and re-aggregate. At most 3 attempts total.
+   f. \`roundUnusable = schemaInvalid || !reviewersOk\`. If unusable: mark \`lastRoundOk = false\`, keep the previous accepted \`known\` list, and do NOT treat the round as converged. If still schema-invalid after 3 attempts, append \`round_failed\` to the decision log and STOP the loop with \`schemaFailed = true\` / \`stoppedReason:"schema_invalid"\` (or \`"no_usable_reviewer_output"\` when no child returned usable output). If earlier rounds exist, still build the report from them; never report the run as cleanly converged.
+   g. Accepted round: \`known = agg.report.findings\`. \`newCount = agg.report.convergence.findingsByRound[r-1]\` (fallback \`thisRound.findings.length\`). If \`newCount === 0\`, log converged and break. Otherwise continue until \`maxRounds\`.
+3. Parent: \`iterate_review({operation:"aggregate", mode:"dry-run", rounds, maxReviewRounds:maxRounds, knownIntentional})\` → \`report\`. If it has no \`convergence\`, abort reporting the error.
+4. Parent: \`iterate_decision_log({operation:"append", type:"report", round: report.convergence.totalRounds, data:{mode:"dry-run", totalFindings: report.summary.totalFindings}})\`.
+5. Parent: \`iterate_review({operation:"meta-review", report})\` → \`finalReport = res.finalReport\`. If missing, fail loudly. Surface \`finalReport.metaReview\` and its \`approved\` / \`needs_revision\` verdict, including any \`EVIDENCE_VIOLATION\` issues, honestly.
+6. Parent: compute the quality certificate from the report: build \`findingsByRound\` as \`{dim: [per-round counts]}\`, then \`iterate_quality_gate({operation:"compute", dimensions:dims, findings: finalReport.findings, findingsByRound})\`. Derive \`stoppedReason\` (\`schemaFailed ? "schema_invalid" : (!lastRoundOk && report.convergence.converged ? "inconclusive" : report.convergence.stoppedReason)\`), and set \`converged = report.convergence.converged && lastRoundOk\`.
+7. Parent: \`iterate_transcript({operation:"capture", mode:"dry-run", goal: report.goal, maxRounds, roundsExecuted: report.convergence.totalRounds, findingsByRound: report.convergence.findingsByRound || [], stoppedReason, validations:[], rounds: rounds.map(rr => ({round:rr.round, findings:rr.findings, readFiles:rr.readFiles}))})\`. Writes only \`.iterate/transcript.json\`; \`iterate_report\` may also be called with \`write:false\` (or \`write:true\` for \`.iterate/report.*\`) if a persisted report is desired.
+8. Summarize: total findings, severity counts, convergence, meta-review verdict, remaining architectural findings. In dry-run NEVER call a fixer, \`iterate_fix\`, \`iterate_experience add\`, \`iterate_quality_gate clear\`, or defense recording — nothing was written.
+
+### Normal sequence (\`mode: "normal"\` — autonomous closed loop)
+1. **Preflight**: parent reads \`iterate_config({})\` → \`cfg\`. Collect every command string from \`cfg.validation.commands\` groups. If the list is empty and \`args.unverified !== true\`, STOP with the actionable message: configure validation.commands via \`iterate_config({operation:"write", updates:{validation:{commands:{test:["<command>"]}}}})\` or pass \`args.unverified:true\` explicitly. An unverified run is labelled everywhere (log, \`unverified:true\`, \`zeroValidation:true\`, \`*_unverified\` stoppedReason) and banks no experience.
+2. **Resume**: parent calls \`iterate_checkpoint({operation:"resume"})\`; if it fails, fall back to \`{operation:"load"}\`. A returned checkpoint gives \`startRound = checkpoint.round + 1\`, \`fixedCount = checkpoint.fixedCount || 0\`, \`architectural = checkpoint.findings || []\`, \`effectiveResumeCount = checkpoint.resumeCount || 0\` (never add +1 yourself; \`resume\` already persisted the bump). When resuming, append a \`type:"resume"\` decision-log entry with \`{resumedFromRound: checkpoint.round, resumeCount: effectiveResumeCount}\`.
+3. **Plan**: parent calls \`iterate_review({operation:"plan", mode:"normal", ...(maxRounds ? {maxReviewRounds:maxRounds} : {})})\` → \`plan\`; abort if it has no dimensions array. Record \`dims\`, \`maxRounds\`, \`knownIntentional\`, \`atomicMaxLines = cfg.atomic?.max_lines ?? 20\`. Initialize \`rounds = []\`, \`roundReports = []\`, \`fixRecords = []\`, \`validationRecords = []\`, \`fixedCount\`, \`architectural\`, \`converged = false\`, \`abortedByValidation = false\`, \`schemaFailed = false\`, \`validationUnavailable = false\`, \`failedCommands = []\`, \`configErrors = []\`, \`lastRound = startRound - 1\`, \`roundSlot = -1\`.
+4. For round \`r = startRound … maxRounds\`:
+   a. Parent: \`iterate_transcript({operation:"read"})\` → steering (\`nudge?.text\`), every round. Append \`type:"round_start"\` log with \`{maxRounds, fixedSoFar: fixedCount}\`. Set \`roundSlot = rounds.length\`, \`lastRound = r\`.
+   b. Run the reviewer step exactly as in the dry-run sequence (steps 2b–2e) with \`mode:"normal"\`: launch all dimension reviewers in one message, parse JSON, aggregate \`rounds: [thisRound]\`, \`mode:"normal"\`, \`knownIntentional\`, \`fixedCount\`, retry schema-invalid rounds up to 3 attempts, and never treat an all-failed/schema-invalid round as clean. On an unusable round: set \`schemaFailed = true\`, append \`type:"round_failed"\` with \`reason:"schema_invalid"\` or \`"no_usable_reviewer_output"\`, record a defense event via \`iterate_defense_events({operation:"record", type:"precondition_failed", round:r, severity:"medium", description:"reviewer output unusable: …", defense:"reviewer output schema gate", outcome:"round inconclusive; run stopped WITHOUT fixes (never reported as converged)"})\`, and break WITHOUT fixing.
+   c. Freeze \`roundReports[roundSlot] = agg.report.findings\`. \`atomic = findings.filter(f => f.is_atomic === true)\`, \`remaining = findings.filter(f => f.is_atomic !== true)\`.
+   d. **Fixes (normal only)**: group \`atomic\` by \`file\` (one group per file). Launch one fixer \`subagent\` per file in ONE assistant message (parallel across files, serial within a file), with a prompt that identifies the exact file and findings and instructs: read the current file, compute the full edited content (change ≤ \`atomicMaxLines\` lines), call \`iterate_fix({file, content: <full new content>, finding: <that finding>, round: r})\` for EACH finding in order, then \`iterate_diff({file})\` to verify, and return strict JSON \`{"fixes":[{"id":string,"ok":boolean,"error"?,"file"?,"linesAdded"?:int,"linesRemoved"?:int}]}\` (no prose; parent parser applies). Record every returned fix in \`fixRecords\` with \`{id, file, round: r, summary:'', linesAdded, linesRemoved, success: fx.ok === true}\`; increment \`fixedCount\` and collect \`roundFixIds\` for \`ok:true\`. A returned \`ok:false\` means \`iterate_fix\` refused the change (atomicity assumption was wrong): record a defense event \`type:"assumption_falsified"\` with the refusal description and leave the finding open. If a fixer's answer is unusable, treat its findings as unapplied (no fixedCount change) and surface the failure; never invent fix records.
+   e. **Architectural**: append \`remaining\` to \`architectural\`, deduped by \`file + "|" + dimension + "|" + summary\`.
+   f. **Validate**: if \`args.unverified === true\`, skip validation (round is UNVERIFIED). Otherwise parent runs \`iterate_validate({command})\` once per configured command and collects \`{command, exitCode, allowed, rejectReason}\` from each response. Append each to \`validationRecords\` with \`round: r\`.
+      - \`allowed === false\` entries go to \`configErrors\`: abort WITHOUT rollback (code changes are fine; trust list is wrong), append \`type:"round_failed"\` with \`{configErrors, rolledBack:0, reason:"command not in validation.commands"}\`, record \`precondition_failed\` defense, break.
+      - Otherwise \`failedCommands\` = entries with \`exitCode !== 0\` (or missing/non-numeric exitCode — fail closed). If non-empty: abort the loop, roll back every id in \`roundFixIds\` via \`iterate_rollback({id})\`; flip those \`fixRecords\` entries to \`success:false\` and decrement \`fixedCount\` for each; append \`type:"round_failed"\` with \`{failedCommands, rolledBack: roundFixIds.length}\`; record a \`rollback\` defense event (severity \`high\`); break. The checkpoint stays for resume.
+      - An \`iterate_validate\` call that throws/errors (tool failure, timeout, or no usable result) means validation could NOT run: abort BEFORE the checkpoint save, same as a failed validator — \`validationUnavailable = true\`, \`abortedByValidation = true\`, append \`type:"round_failed"\` with \`{reason:"validation_unavailable", rolledBack:0}\`, record \`precondition_failed\` defense, keep fixes on disk as UNVERIFIED, and break. The same applies when the configured command list is non-empty but you somehow executed zero commands (\`reason:"zero_validation_results"\`).
+   g. **Experience bank**: only when \`roundFixIds.length > 0\`, \`!unverified\`, and validation passed (every recorded entry for the round had \`exitCode === 0\` and \`allowed !== false\`): pair each successful fix record with the next unused atomic finding of the same file in order, build entries \`{pattern: finding.summary || finding.dimension || "atomic fix", dimension, description: finding.failure_scenario || …, verifiedFix: finding.suggested_fix || …, findingSummary, severity, files:[file], tags:["iterate","round-"+r]}\`, and call \`iterate_experience({operation:"add", entry})\` for each (the tool dedupes pattern+dimension into hit counts). Unverified runs bank NOTHING.
+   h. Append \`type:"review_result"\` decision-log entry \`{atomic: atomic.length, architectural: remaining.length, fixedSoFar: fixedCount}\`.
+   i. **Checkpoint**: \`iterate_checkpoint({operation:"save", mode:"normal", round:r, maxRounds, fixedCount, architecturalCount: architectural.length, resumeCount: effectiveResumeCount, findings: architectural})\`.
+   j. If \`atomic.length === 0 && remaining.length === 0\`, log converged, set \`converged = true\`, and break. Otherwise next round reviews the CURRENT (fixed) code state.
+5. **Report and close-out** (after the loop, even after an abort):
+   a. Parent: \`iterate_decision_log({operation:"append", type:"report", round: lastRound, data:{mode:"normal", fixed: fixedCount, architectural: architectural.length}})\`.
+   b. Parent: \`iterate_status()\` for final metrics.
+   c. Parent: compute the quality certificate from still-OPEN findings only. Build the round/finding list from \`roundReports\`, mark entries closed when a \`fixRecords\` entry with \`success:true\` matches the same \`round#file#occurrence\` (pair in order), push \`architectural\` plus every unclosed finding (deduped by \`file|dimension|summary\`), build \`findingsByRound\` per dimension pre-zeroed to \`rounds.length\`, \`fixedByDimension\` from closed findings, and map each validation record to \`{command, exitCode: numeric ? floor : 1}\` (null = failed). Call \`iterate_quality_gate({operation:"compute", dimensions:dims, findings, findingsByRound, fixedByDimension, validationResults})\`.
+   d. Clear the checkpoint ONLY when the run finished cleanly (\`!abortedByValidation && !schemaFailed && !validationUnavailable\`): \`iterate_checkpoint({operation:"clear"})\`. Never clear after an abort — it is the resume path.
+   e. Derive \`stoppedReason\`: \`schema_invalid\` when \`schemaFailed\`; \`aborted_by_config\` / \`aborted_by_validation\` when aborted; otherwise \`validationRecords.length === 0 ? (converged ? "converged_unverified" : "max_rounds_unverified") : (converged ? "converged" : "max_rounds_reached")\`. \`zeroValidation = validationRecords.length === 0\`.
+   f. Parent: \`iterate_transcript({operation:"capture", mode:"normal", goal: plan.goal, maxRounds, roundsExecuted: lastRound, findingsByRound: rounds.map(rr => rr.findings.length), stoppedReason, fixes: fixRecords, checkpoint: {mode:"normal", round:lastRound, maxRounds, fixedCount, resumeCount: effectiveResumeCount}, validations: validationRecords, rounds: rounds.map(rr => ({round:rr.round, findings:rr.findings, readFiles:rr.readFiles}))})\`. For a long report the caller can also invoke \`iterate_report({format:"html"|"markdown"|"json"|"sarif", write:true})\` — \`html\` writes a self-contained \`.iterate/report.html\`.
+   g. Summarize with the same fields the normal workflow returns: mode, goal, roundsExecuted, maxRounds, converged, abortedByValidation, schemaFailed, validationUnavailable, failedCommands, configErrors, stoppedReason, zeroValidation, unverified, validationCommands, validations, findingsFixed, remainingArchitecturalCount, remainingArchitectural, status metrics.
+
+### Close-out rules for both modes
+- **Fail closed**: unavailable tool output, an empty validation result set, an unusable reviewer round, or an unparseable required result must never read as a clean pass. Say plainly what was not verified.
+- **Schema-invalid findings are never fixed** and never fed back as known findings or reported as converged.
+- Only a single \`report\` decision-log entry closes a run; architectural findings are reported, never auto-fixed.
+- Never fabricate tool output, findings, line numbers, or completion notices. If you are waiting on a subagent, end the turn and resume when its completion notice arrives.
+
+### Dry-run mode workflow (pure review — the ONLY mode that never touches files; legacy \`workflow\` tool only)
 This is iterate's read-only health-check: repeated review rounds until findings converge,
 then produce an auditable report, then audit the report itself (meta-review) and give a
 final review report. NO file writes, NO git, NO branches, NO worktree.
@@ -936,8 +1038,8 @@ Key rules for normal mode:
 Atomic = is_atomic true (single file, single function, ≤ config.atomic.max_lines lines change). Architectural = everything else.
 Every finding MUST reference a file the reviewer actually read (read_file) and a real location — never speculate about code that was never inspected. Fabricated paths/lines are poisoned evidence and fail the meta-review evidence gate.
 
-### Workflow meta
-Always pass \`meta: { name: "iterate", description: "Autonomous iterate loop" }\`.
+### Workflow meta (legacy \`workflow\` tool only)
+When the \`workflow\` tool exists, always pass \`meta: { name: "iterate", description: "Autonomous iterate loop" }\`. On dsh 0.4+ there is no \`workflow\` call — follow the Direct Subagent Orchestration Protocol instead.
 
 Always end with a clear summary: total findings, count by severity, fixes applied (normal) or convergence stats (dry-run), and remaining architectural findings.
 `

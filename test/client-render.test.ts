@@ -1359,3 +1359,91 @@ describe('session trend panel (F12)', () => {
     assert.match(html, /99 个会话/, 'the declared count is kept')
   })
 })
+
+describe('ObservatoryPanel report exports (v3.26)', () => {
+  const openObs = (session: Record<string, unknown>): Rendered => {
+    const panel = mountSlot(boot(), 'iterate-observatory', { session })
+    click(panel.querySelector('.iterate-obs-head'))
+    return panel
+  }
+
+  it('offers the HTML report export and falls back to copying the document when downloads are unavailable', async () => {
+    const panel = openObs({ transcript: transcriptFixture() })
+    const btn = buttonByText(panel, '导出 HTML 报告')
+    assert.ok(btn, 'the F8 panel offers the HTML report export button')
+    assert.match(btn.getAttribute('title') ?? '', /自包含的单文件 HTML/)
+    // jsdom has no URL.createObjectURL → download fails → clipboard copy fails
+    // → the copy-failure panel reveals the exact exported document.
+    await React.act(async () => btn.click())
+    const body = panel.textContent ?? ''
+    assert.match(body, /复制未成功/)
+    assert.match(body, /<!DOCTYPE html>/)
+    assert.match(body, /iterate 运行报告/)
+    assert.doesNotMatch(body, /<script\b/i, 'the exported HTML carries no scripts')
+  })
+
+  it('downloads HTML with text/html MIME + .html filename and Markdown with text/markdown', async () => {
+    const g = globalThis as unknown as Record<string, unknown>
+    const RealBlob = g.Blob
+    const RealURL = g.URL as unknown as { createObjectURL?: (b: unknown) => string; revokeObjectURL?: (u: string) => void }
+    const origCreate = RealURL.createObjectURL
+    const origRevoke = RealURL.revokeObjectURL
+    class CapturingBlob {
+      parts: string[]
+      type: string
+      constructor(parts: string[], opts?: { type?: string }) {
+        this.parts = parts
+        this.type = opts?.type ?? ''
+      }
+    }
+    const blobs: CapturingBlob[] = []
+    const anchorBox: { anchor: { download?: string; href?: string } | null } = { anchor: null }
+    g.Blob = CapturingBlob
+    RealURL.createObjectURL = (b: unknown) => {
+      blobs.push(b as CapturingBlob)
+      return 'blob:stub'
+    }
+    RealURL.revokeObjectURL = () => {}
+    const win = g.window as { HTMLAnchorElement?: { prototype: { click?: () => void } } } | undefined
+    const proto = win?.HTMLAnchorElement?.prototype
+    const origAnchorClick = proto?.click
+    if (proto) {
+      proto.click = function (this: { download?: string; href?: string }) {
+        anchorBox.anchor = { download: this.download, href: this.href }
+      }
+    }
+    try {
+      const panel = openObs({ transcript: transcriptFixture() })
+      const htmlBtn = buttonByText(panel, '导出 HTML 报告')
+      assert.ok(htmlBtn)
+      React.act(() => htmlBtn.click())
+      assert.equal(blobs.length, 1)
+      assert.equal(blobs[0]!.type, 'text/html;charset=utf-8')
+      assert.match(blobs[0]!.parts[0]!, /^<!DOCTYPE html>/)
+      assert.doesNotMatch(blobs[0]!.parts[0]!, /<script\b/i)
+      assert.match(anchorBox.anchor?.download ?? '', /\.html$/)
+      assert.equal(anchorBox.anchor?.href, 'blob:stub')
+      assert.match(htmlBtn.textContent ?? '', /已导出/)
+
+      const mdBtn = buttonByText(panel, '导出报告')
+      assert.ok(mdBtn)
+      React.act(() => mdBtn.click())
+      assert.equal(blobs.length, 2)
+      assert.equal(blobs[1]!.type, 'text/markdown;charset=utf-8')
+      assert.match(anchorBox.anchor?.download ?? '', /\.md$/)
+      assert.match(blobs[1]!.parts[0]!, /iterate 运行报告/)
+      // Let the deferred revokeObjectURL(blob) timers run before restoring URL.
+      await new Promise((r) => setTimeout(r, 10))
+    } finally {
+      g.Blob = RealBlob
+      if (origCreate === undefined) delete RealURL.createObjectURL
+      else RealURL.createObjectURL = origCreate
+      if (origRevoke === undefined) delete RealURL.revokeObjectURL
+      else RealURL.revokeObjectURL = origRevoke
+      if (proto) {
+        if (origAnchorClick) proto.click = origAnchorClick
+        else delete proto.click
+      }
+    }
+  })
+})

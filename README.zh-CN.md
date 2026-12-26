@@ -103,10 +103,10 @@ dsh plugin --profile web add iterate-plugin
 - 每轮修复后验证
 - 修复失败自动回滚
 
-### UI 层（客户端免构建槽位，v3.24：13 个页签 + 9 个渲染条目，双语）
+### UI 层（客户端免构建槽位，v3.26：13 个页签 + 9 个渲染条目，双语）
 
 - **收敛看板 `ConvergenceDashboard`**（`conversation.input.dock`）— 输入框上方实时显示轮次进度条、严重度统计、维度徽章、趋势迷你图；normal 模式另显示修复计数徽章；还有运行阶段芯片（当前工作流阶段 + 运行中/已结束）与 **task_mode 指示器（code / iterate）**。运行期间看板切换为"运行中"状态（显示轮次与阶段），并隐藏启动按钮。
-- **运行时观测台 `ObservatoryPanel`**（`conversation.input.dock`）— 输入框下方**十三个页签**运行时观测台：**实时活动流**（默认页，支持按活动类型筛选）+ **F1** 审查线程（全部展开/全部收起）、**F2** 收敛趋势（含跨轮对比表：每轮 findings / fixed / 严重度分布 / 验证结果；**v3.16 新增跨会话对比**：把当前运行**存为对比基准**，下次运行一键**与基准对比**，逐项并排 + 带方向的差值着色，**v3.17 新增「复制对比表」**：把并排表复制成 Markdown 表格，可直接粘贴进 PR / issue / CI 注释）、**F3** 发现定位（按严重度/维度/关键词筛选）、**F4** 修复与回滚（**v3.20 新增逐行差异**：每个修复都携带持久化的统一差异——「查看差异」展开 `+`/`−`/`@@` 逐行渲染，「复制 diff」可粘贴进 PR / issue；更早版本记录的修复提供「拉取差异」（复制 `iterate_diff` 指令），若会话里已回显过 `iterate_diff` 结果则直接渲染该差异）、**F5** 断点恢复、**F6** 运行控制台（**v3.20 新增命令输出**：每条验证行提供「查看输出」，展开该命令的 `[stdout]`/`[stderr]`（取自会话、尾部截断）并「复制输出」——命令为何失败不再只有 `exit N` 而能在界面直接看到）、**F7** 决策时间线（按类型/轮次筛选与关键词搜索）、**F8** 质量门禁（查询 / **v3.17 一键重算**——`compute` 载荷里每维度每轮的收敛序列直接从当前会话 transcript 推导，无需再手写 `findingsByRound` JSON）、**F9** 经验银行（**v3.25**：新增「匹配当前发现」按钮，复制预填当前 transcript findings 的 `iterate_experience` `match` 指令——无 findings 时禁用并附解释——结果回显后渲染排序后的匹配项：评分芯片、发现序号、模式名、命中次数、理由、描述与采纳按钮，并含显式零匹配态）、**F10** 防御事件、**F11** 开跑预检、**F12** 跨会话质量趋势（**v3.23**：`iterate_transcript capture` 现在把每个 dsh 会话归档为 `.iterate/runs.json` 的一个点；F12 对比最新与上一次会话——门禁得分 / 验证通过率 / 发现数 / 轮次差值、显式回归、跨会话持续失败的顽固维度、12 点门禁得分迷你图与会话表——并提供刷新 / 归档当前运行 / 复制 Markdown / 移除单条记录操作）。数字键快捷键：`1`–`9` 跳到 F1–F9，`0` 到 F10，`-` 回实时活动流（F11/F12 仅点击进入）。**F8/F9/F10 为实时数据**——扫描会话流中最近一次 `iterate_quality_gate` / `iterate_experience` / `iterate_defense_events` 结果并渲染真实数据（PASS/FAIL 徽章 + 分维度评分条、经验条目（含采纳按钮 + 客户端搜索）、防御类型计数芯片 + 筛选后的事件流）；会话流中没有数据时区分"磁盘无数据"与"尚未拉取"，并提供**拉取磁盘快照**指令（让模型调用只读工具、把 `.iterate/` 产物回显进会话流）。一键导出全部观测数据为 JSON——manifest + live + `qualityGate` / `experienceBank` / `defenseEvents` / `report`（优先下载，失败回退复制）。**v3.9 新增报告导出按钮**（导出报告 / 导出 SARIF，**v3.11 新增导出 JSON 报告**），与 `iterate_report` 工具共用同一份数据模型——分别产出可直接粘贴进 PR 的 Markdown 运行报告、供 CI / GitHub Code Scanning 消费的 SARIF 2.1.0 日志，以及（v3.11）完整的归一化运行模型 JSON（无损格式）。**v3.5.3 新增重置操作**：F5 复制 `iterate_checkpoint clear`、F8 复制 `iterate_quality_gate clear`、F10 复制 `iterate_defense_events clear` 指令。**v3.12 新增开跑预检（Preflight）**——F11 渲染会话流中最近一次 `iterate_preflight` 清单（验证命令是否配置 / 是否 Git 仓库 / 脏工作区 / 陈旧 FAIL 门禁 / 中断断点），每个 warn/fail 行都给出精确的修复指令（配置 `validation.commands`、清除陈旧门禁、恢复断点），让环境在**花掉一轮之前**就被修好；空态提供**运行预检**指令（让模型调用 `iterate_preflight`）。**v3.13：阻断的验证命令行自动检测项目 manifest，提供一键「应用建议」**（复制 `iterate_config` 的 `operation:"write"` 指令，携带完整 `validation.commands.default` 载荷）。
+- **运行时观测台 `ObservatoryPanel`**（`conversation.input.dock`）— 输入框下方**十三个页签**运行时观测台：**实时活动流**（默认页，支持按活动类型筛选）+ **F1** 审查线程（全部展开/全部收起）、**F2** 收敛趋势（含跨轮对比表：每轮 findings / fixed / 严重度分布 / 验证结果；**v3.16 新增跨会话对比**：把当前运行**存为对比基准**，下次运行一键**与基准对比**，逐项并排 + 带方向的差值着色，**v3.17 新增「复制对比表」**：把并排表复制成 Markdown 表格，可直接粘贴进 PR / issue / CI 注释）、**F3** 发现定位（按严重度/维度/关键词筛选）、**F4** 修复与回滚（**v3.20 新增逐行差异**：每个修复都携带持久化的统一差异——「查看差异」展开 `+`/`−`/`@@` 逐行渲染，「复制 diff」可粘贴进 PR / issue；更早版本记录的修复提供「拉取差异」（复制 `iterate_diff` 指令），若会话里已回显过 `iterate_diff` 结果则直接渲染该差异）、**F5** 断点恢复、**F6** 运行控制台（**v3.20 新增命令输出**：每条验证行提供「查看输出」，展开该命令的 `[stdout]`/`[stderr]`（取自会话、尾部截断）并「复制输出」——命令为何失败不再只有 `exit N` 而能在界面直接看到）、**F7** 决策时间线（按类型/轮次筛选与关键词搜索）、**F8** 质量门禁（查询 / **v3.17 一键重算**——`compute` 载荷里每维度每轮的收敛序列直接从当前会话 transcript 推导，无需再手写 `findingsByRound` JSON）、**F9** 经验银行（**v3.25**：新增「匹配当前发现」按钮，复制预填当前 transcript findings 的 `iterate_experience` `match` 指令——无 findings 时禁用并附解释——结果回显后渲染排序后的匹配项：评分芯片、发现序号、模式名、命中次数、理由、描述与采纳按钮，并含显式零匹配态）、**F10** 防御事件、**F11** 开跑预检、**F12** 跨会话质量趋势（**v3.23**：`iterate_transcript capture` 现在把每个 dsh 会话归档为 `.iterate/runs.json` 的一个点；F12 对比最新与上一次会话——门禁得分 / 验证通过率 / 发现数 / 轮次差值、显式回归、跨会话持续失败的顽固维度、12 点门禁得分迷你图与会话表——并提供刷新 / 归档当前运行 / 复制 Markdown / 移除单条记录操作）。数字键快捷键：`1`–`9` 跳到 F1–F9，`0` 到 F10，`-` 回实时活动流（F11/F12 仅点击进入）。**F8/F9/F10 为实时数据**——扫描会话流中最近一次 `iterate_quality_gate` / `iterate_experience` / `iterate_defense_events` 结果并渲染真实数据（PASS/FAIL 徽章 + 分维度评分条、经验条目（含采纳按钮 + 客户端搜索）、防御类型计数芯片 + 筛选后的事件流）；会话流中没有数据时区分"磁盘无数据"与"尚未拉取"，并提供**拉取磁盘快照**指令（让模型调用只读工具、把 `.iterate/` 产物回显进会话流）。一键导出全部观测数据为 JSON——manifest + live + `qualityGate` / `experienceBank` / `defenseEvents` / `report`（优先下载，失败回退复制）。**v3.9 新增报告导出按钮**（导出报告 / 导出 SARIF，**v3.11 新增导出 JSON 报告**，**v3.26 新增导出 HTML 报告**），与 `iterate_report` 工具共用同一份数据模型——分别产出可直接粘贴进 PR 的 Markdown 运行报告、供 CI / GitHub Code Scanning 消费的 SARIF 2.1.0 日志、（v3.11）完整的归一化运行模型 JSON（无损格式），以及（v3.26）可在任意浏览器离线打开的自包含单文件 HTML 报告。**v3.5.3 新增重置操作**：F5 复制 `iterate_checkpoint clear`、F8 复制 `iterate_quality_gate clear`、F10 复制 `iterate_defense_events clear` 指令。**v3.12 新增开跑预检（Preflight）**——F11 渲染会话流中最近一次 `iterate_preflight` 清单（验证命令是否配置 / 是否 Git 仓库 / 脏工作区 / 陈旧 FAIL 门禁 / 中断断点），每个 warn/fail 行都给出精确的修复指令（配置 `validation.commands`、清除陈旧门禁、恢复断点），让环境在**花掉一轮之前**就被修好；空态提供**运行预检**指令（让模型调用 `iterate_preflight`）。**v3.13：阻断的验证命令行自动检测项目 manifest，提供一键「应用建议」**（复制 `iterate_config` 的 `operation:"write"` 指令，携带完整 `validation.commands.default` 载荷）。
 - **Findings 分诊面板 `TriagePanel`**（`conversation.chat.turnTail`）— 逐条分诊，键盘快捷键 `y`（保留→修复）、`n`（跳过）、`a`（已知有意）与 `↑`/`↓` 移动（焦点守卫：仅面板内焦点时生效），支持筛选、批量（含一键全选所有 findings）、localStorage 持久化。**写回闭环**：主按钮复制已标记条目的 `iterate_triage apply` 指令（工具负责校验、去重、备份、失败回滚）；次按钮复制裸 `known_intentional` YAML；**回读已写入条目**复制 `iterate_triage list` 指令核对实际落盘内容。**v3.22：撤销干预**——**撤销已标记条目**复制 `iterate_triage remove` 指令（与 `apply` 相同的 file|dimension|line 匹配、相同的备份 + 回滚），用于撤销误标或已被修复解决的条目；**清空全部条目**复制 `iterate_triage clear` 指令重置整个列表。复制载荷与目标工具 schema 对齐。**v3.2：原生命令按钮**（批准架构修复、触发新一轮、回滚到断点）。
 - **收敛统计卡片 `StatsCard`**（`conversation.chat.turnTail`）— 无 findings 时显示收敛统计、历史轮次、趋势图、完成摘要。
 - **iterate 主题皮肤**（`theme.overrideTokens`）— 暖琥珀配色的 13 个 `--dsw-*` token 覆盖，明暗双模式，可在设置页开关。
@@ -119,6 +119,10 @@ dsh plugin --profile web add iterate-plugin
 - **空输入框运行提示 + 会话运行指示（v3.21，dsh 0.2.3-alpha.1）**——iterate 状态跟着你走到你不看仪表盘时真正注视的两处。dsh 0.2.3-alpha.1 新增 `conversation.input.placeholder` 链式槽位，供插件在空输入框提供内联指引；本插件**仅为携带 iterate 上下文的会话认领该槽位**（无 iterate 上下文的会话保留宿主内置提示）。运行中显示「输入消息 · iterate 第 2 轮 · review — F8 质量面板 · F9 经验库」；停止/收敛后翻转为结论（轮次、发现数、停止原因）并指向 F8。第二处贡献——`conversation.session.panel.indicator` 列表槽位——在会话面板开关上绘制小型状态图标（运行中脉动圆点、收敛 `✓`、进行中暗点），使长轮次在面板与输入区仪表盘都隐藏时仍可见。两者均取自仪表盘渲染的同一会话状态（绝不伪造），早于该槽位的宿主降级为无操作。背后是 `lib/parse.js` 中纯函数、已单测的 `composerHintState` / `sessionRunIndicator` 状态机。
 - **用户消息 iterate 操作（v3.24，dsh 0.2.3-alpha.4 `conversation.chat.user-actions`）**——开启轮次的那条用户消息的图标操作行（宿主复制与分支按钮之间）新增三个 iterate 操作：**预检 / Preflight**、**复算门禁 / Recompute gate**、**拉取快照 / Pull snapshot**。每个按钮只**复制一条指令**，模型再通过常规审批门禁调用对应工具——用户操作永远不直接执行工具，也不在点击时写盘，因此无法绕过 `tools/pre-execute` 审批门（与其它 iterate 按钮同一安全规则）。复算门禁载荷取自会话转录（`deriveQualityGateComputeInput`，与 F8 一键重算同源）；无转录时回退裸 `{operation:"compute"}` 载荷——绝不伪造。合成投影（无持久消息 id）不渲染任何操作，早于该槽位的宿主从不声明它（inject 为 no-op，宿主内置图标操作行原样保留）。双语 tooltip / aria-label、复制成功 `✓` 与复制失败状态齐全。背后是 `src/client/user-actions.ts` 中纯函数、已单测的 `USER_ACTIONS` / `instructionForUserAction` 描述符与指令解析器。
 - **经验匹配——当前发现与经验库比对（v3.25）**——经验银行不再只能检索，而能在评审当轮直接给出可操作结果：`iterate_experience` 新增只读 `match` 操作，把每条历史经验与当前 findings 逐条评分（`0–100`，附可读理由与命中字段）并按最佳修法排序。F9 新增**匹配当前发现 / Match current findings** 按钮，复制已预填当前会话 transcript findings 的匹配指令（会话无 findings 时禁用并给出解释性 tooltip）；结果回显后在面板内联渲染排序后的匹配项——评分芯片、发现序号、模式名、命中次数、理由、描述与一键**采纳**指令。评分规则（`src/experience-match.ts`）：维度 35、路径邻近度 25/18/14/12/6、文本重叠 30、严重度 10、标签 9、重复命中加成 5；`limit`（默认 50，上限 100）、`perFinding`（默认 3，上限 10）与 `minScore`（默认 1）约束输出，按发现序号 / 命中次数 / id 确定性打破平局；工具渲染与 F9 均提供显式零匹配态。dsh 兼容性迁移至 `0.3.0-rc.4`（43 个版本；已全文评估 `0.3.0-alpha.1` 与 `0.3.0-rc.1`–`rc.4` release notes——本插件使用的插件面 API 均未被移除，唯一破坏是测试夹具的 session-data 构造函数，已修复）。
+
+- **HTML 报告导出（v3.26）**——运行报告新增第五种格式：`iterate_report { format: "html" }` 输出**自包含单文件 HTML 文档**（内联 CSS，**无脚本、无外部资源、无网络请求**），可直接离线在任意浏览器打开——包含运行头部、汇总指标、每轮收敛进度条、质量门禁（状态 / 总分 / 验证通过率 / 分维度评分 + 失败检查项）、发现、修复、验证、防御事件与经验银行。支持双语（`lang: "zh" | "en"`，默认跟随配置语言），所有用户 / 项目 / 模型可控字符串一律 HTML 转义，严重度 CSS 类只从白名单选取（恶意名称、路径或 findings 无法注入标记）；尚无运行记录时给出显式空态。`write:true` 持久化到 `.iterate/report.html`。观测台导出栏在 JSON 报告按钮后新增**导出 HTML 报告 / Export HTML report**，以 `text/html;charset=utf-8` 下载 `iterate-report-<时间戳>.html`（下载与剪贴板都不可用时回退为原样展示文档内容以便手动复制）；Markdown 导出现在也以 `text/markdown;charset=utf-8` 下载。工具与客户端共用同一渲染器（`src/report-render.ts`），文件、PR 报告与浏览器视图永远一致。
+- **dsh 0.4+ 直接子智能体编排协议（v3.26）**——dsh `0.4.0-alpha.1` 移除了 `workflow` 工具（以及子智能体结构化输出 `schema` / `outputSchema`），而旧注入提示词仍要求模型调用 `workflow`。技能提示词现按实时工具列表教两条路线：dsh ≤ 0.3.x 走原有经典 `workflow` 脚本；dsh 0.4+ 走完整的**直接子智能体编排协议（Direct Subagent Orchestration Protocol）**——父智能体自己调用确定性 iterate 工具，只把只读评审子智能体（每维度一个，在**单条** assistant 消息里并行启动，并发上限 8）和按文件分派的修复子智能体（必须经 `iterate_fix` 落盘，禁止直接改文件）委派出去。协议规定了 `subagent` / `subagent_fork` 与 `send_message` / `wait_agent` / `list_agents` / `list_subagent_models` 的用法（仅当工具 schema 暴露且 `list_subagent_models` 验证通过才传路由字段；绝不传 `schema` / `label` / `phase`；等待时结束本轮而非轮询）、严格的 JSON 返回契约（剥离代码围栏、字符串感知的括号配对提取、每个失败评审者一次 `send_message` 重试、schema 重试 ≤ 3 次），以及与脚本等价的 fail-closed 保证（评审输出不可用绝不报收敛、验证失败回滚、配置错误不回滚直接中止、未验证运行不写经验、仅干净收尾才清除断点）。旧章节标注 `legacy workflow tool only`；两种编排面都不存在的宿主会被明确要求停止而非模拟闭环。
+- **dsh 兼容迁移至 `0.4.0-alpha.2`（v3.26）**——`dshReleases` 43 → 46（追加 `0.3.0-rc.5`、`0.4.0-alpha.1`、`0.4.0-alpha.2`），peer 范围与全部 `@deepseek-ai/dsh-*` devDeps 对齐 `0.4.0-alpha.2`（`@deepseek-ai/cordis` `4.2.2-alpha.4`）。逐条核对 `0.4.0-alpha.1` breaking：影响本插件的两条（移除 `workflow`、移除子智能体结构化输出）已在上方迁移；`ctx.on` / `ctx.once` 无选项回调、单段服务名 `ctx.get('slots' | 'theme' | 'workingDirectory' | 'contextMenus' | 'shortcuts')`、`SessionPersistence`、`agents.create`、Forge、`agent/request-finish`、`dsh-agent-tool-presentation` 本插件均未使用；`0.4.0-alpha.2`（`Fiber.signal` / `task()`、Forge 六个子服务、PTC `scoped-repl`、TS 7.1、会话全文搜索）均为宿主侧变更。`0.4.0-alpha.1` 侧栏工作区操作 / 标记渲染插槽、辅助模型路由等新插件面机会已记录到 `DESIGN-iterate-plugin.md` §11 backlog。
 
 UI 层为**防御式设计**：`slots` / `theme` / `React` 任一不可用时自动降级，不会崩溃客户端。
 
@@ -185,7 +189,7 @@ pnpm add /path/to/iterate-skill/harness/iterate-plugin
 
 ### 启动一次迭代（空态仪表盘）
 
-还没有任何 report 时，收敛看板显示两个按钮——**「完整迭代」**与**「仅评审」**——各自把一段**自然语言指令**复制到剪贴板。这些**不是 slash 命令**：插件没有注册 `/iterate` 之类的命令；把文本粘贴进对话即可，模型会通过 dsh 的 `workflow` 工具运行 iterate 工作流。完整迭代指令还要求模型先预检 `validation.commands`——若未配置则停下来提示你写入（与工作流自身的 fail-closed 规则一致），不受测试保护的迭代绝不会看起来"全绿"。
+还没有任何 report 时，收敛看板显示两个按钮——**「完整迭代」**与**「仅评审」**——各自把一段**自然语言指令**复制到剪贴板。这些**不是 slash 命令**：插件没有注册 `/iterate` 之类的命令；把文本粘贴进对话即可，模型会按宿主当前可用的编排路线运行 iterate 工作流（dsh ≤ 0.3.x 走 `workflow`，dsh 0.4+ 走直接子智能体编排协议）。完整迭代指令还要求模型先预检 `validation.commands`——若未配置则停下来提示你写入（与工作流自身的 fail-closed 规则一致），不受测试保护的迭代绝不会看起来"全绿"。
 
 运行期间，看板切换为**运行中状态**（显示轮次与工作流阶段芯片），并隐藏启动按钮。
 
@@ -215,6 +219,7 @@ pnpm add /path/to/iterate-skill/harness/iterate-plugin
 
 - **拉取磁盘快照**——新会话（或刷新后）面板是空的，哪怕磁盘上 `.iterate/` 早有产物。拉取按钮复制一条指令，让模型调用只读工具（`iterate_status`、`iterate_transcript` `read`、`iterate_quality_gate` `read`、`iterate_experience` `list`、`iterate_defense_events` `list`、`iterate_trend` `list`、`iterate_history`）并把**完整**结果回显进会话流；会话扫描器随之填充看板、F2、F5、F8、F9、F10、F12。空态文案区分"磁盘无数据"与"尚未拉取"。
 - **导出 JSON**——一键把整个观测台序列化为 JSON：manifest + 实时流 + `qualityGate` + `experienceBank` + `defenseEvents` + `report`（优先下载，失败回退复制到剪贴板）。
+- **导出 HTML 报告（v3.26）**——观测台导出栏把当前运行下载为自包含 `.html` 文档（`text/html;charset=utf-8`，无脚本 / 外部资源）——离线双击即可看到与工具返回相同的报告；下载与剪贴板都被浏览器阻止时回退为原样展示文档内容，便于手动复制。
 
 ### 聊天报告卡片（v3.19）
 
@@ -333,7 +338,7 @@ validation:
 - `iterate_experience` — **v3.2** 查询经验银行（list / search / get），或 `add` 一条新的已验证修复：重复添加同一 pattern + dimension 累加命中次数而非重复写入。**v3.5 新增 `remove`：按 `id` 删除过时或错误的经验条目**。**v3.25 新增 `match`**：传入当前评审 `findings`，对每条历史经验按每个发现评分 `0–100`（维度、文件/路径邻近度、共享文本、严重度、标签、命中次数）并返回理由与命中字段，按 `limit`（默认 50，上限 100）、`perFinding`（默认 3，上限 10）与 `minScore`（默认 1）约束排序结果；可选 `dimension` / `tags` 过滤先收窄候选经验库再评分；`match` 只读且并发安全。持久化到 `.iterate/experience.json`
 - `iterate_quality_gate` — **v3.2** 读取质量凭证（`read`），或基于 findings、验证结果、`findingsByRound` 与 `fixedByDimension` 重新计算并持久化一份新凭证（`compute`）。真实的逐维度收敛率。**v3.5 新增 `clear`：删除持久化的质量凭证**，用于新一轮迭代前重置陈旧的门禁
 - `iterate_defense_events` — **v3.2** 查询防御事件（list / counts），`record` 记录一条新事件，或 **v3.5.3 `clear` 清除持久化事件流**，让新一轮迭代不带陈旧防御数据起跑。可读标签跟随项目语言（en / zh）
-- `iterate_report` — **v3.9** 把本次运行导出为可移植报告。`format:"markdown"`（默认）产出可直接粘贴进 PR 的报告（运行头部、质量门禁、发现、修复、验证、防御事件、经验银行）；`format:"sarif"` 产出 SARIF 2.1.0 日志供 CI / GitHub Code Scanning 消费（每个审查维度一条规则，严重度 → error/warning/note，携带文件+行号位置与建议修复）。**v3.11：`format:"json"` 产出完整归一化运行模型为机器可读 JSON**（发现、修复、验证、收敛率、质量门禁、经验银行、防御事件——供 CI 仪表盘 / PR 机器人消费的无损格式）。`write:true` 持久化到 `.iterate/report.md` / `.iterate/report.sarif` / `.iterate/report.json`；`lang`（zh | en）选择报告语言。除可选的报告文件外均为只读
+- `iterate_report` — **v3.9** 把本次运行导出为可移植报告。`format:"markdown"`（默认）产出可直接粘贴进 PR 的报告（运行头部、质量门禁、发现、修复、验证、防御事件、经验银行）；`format:"sarif"` 产出 SARIF 2.1.0 日志供 CI / GitHub Code Scanning 消费（每个审查维度一条规则，严重度 → error/warning/note，携带文件+行号位置与建议修复）。**v3.11：`format:"json"` 产出完整归一化运行模型为机器可读 JSON**（发现、修复、验证、收敛率、质量门禁、经验银行、防御事件——供 CI 仪表盘 / PR 机器人消费的无损格式）。**v3.26：`format:"html"` 产出可离线打开的自包含单文件 HTML 报告**（内联 CSS、无脚本、无外部资源；收敛条、指标、质量门禁、发现、修复、验证、防御事件、经验银行；敌意字符串全部转义；中英双语），`format:"fence"` 产出可交互聊天报告卡片。`write:true` 持久化到 `.iterate/report.md` / `.iterate/report.sarif` / `.iterate/report.json` / `.iterate/report.html`；`lang`（zh | en）选择报告语言。除可选的报告文件外均为只读
 - `iterate_preflight` — **v3.12** 开跑前只读预检。返回结构化清单：`validation.commands` 是否已配置（为空意味着本轮无法证明修复——**阻断项**）、是否 Git 仓库、多少个未提交文件、磁盘上是否残留 FAIL 质量门禁、是否有中断断点在等待。每项都携带结构化事实（`{ id, status: pass|warn|fail, detail }`），观测台 F11 面板据此本地化为一句话并给出精确修复指令。**v3.13：未配置时自动检测项目 manifest，把 `suggestedCommands`/`ecosystem`/`detectedFrom` 附到阻断项**，F11 据此提供一键「应用建议」。绝不修改配置、文件或产物
 - `iterate_trend` — **v3.23** 跨会话质量趋势。`list`（默认）归一化 `.iterate/runs.json` 并返回 `{count, summary, markdown}`：最新与上一次的门禁得分 / 验证通过率 / critical / 发现数 / 轮次差值、显式回归、跨会话持续失败的维度、12 点序列、平均轮次与收敛速度，以及可粘贴进 PR 的 Markdown 表（`lang` zh | en，`limit` 1–50）。`record` 把当前 transcript + 质量门禁归档（capture 会自动执行；用于补录旧运行），`remove` 按 `runId` 删除一条归档记录，`clear` 清空归档。读取容忍缺失/损坏的归档；写入走共享 `trend` 锁与原子写；损坏归档在覆盖前先备份。绝不修改源码
 
@@ -365,7 +370,7 @@ validation:
 ### Node.js / DSH 兼容范围
 
 - **Node.js**：`>=20`（`package.json` 的 `engines.node`）。
-- **DSH**：`package.json` 的 `dsh.compatibility.dshReleases` 字段是发布兼容性的**唯一真源**（本 README 逐字镜像该字段；两者需同步更新）。以下官方版本声明为 `compatible`：`0.1.1-rc.1`、`0.1.2-alpha.4`、`0.1.2-alpha.5`、`0.1.2-rc.1`、`0.1.3-alpha.1`、`0.1.5-alpha.1`、`0.1.5-alpha.2`、`0.1.5-rc.1`、`0.1.5-rc.2`、`0.1.6-alpha.1`、`0.1.6-alpha.2`、`0.1.7-alpha.1`、`0.1.7-alpha.2`、`0.1.7-rc.1`、`0.1.7-rc.2`、`0.2.0-rc.1`、`0.2.0-rc.2`、`0.2.1-alpha.1`、`0.2.1-alpha.2`、`0.2.1-alpha.3`、`0.2.1-alpha.4`、`0.2.1-alpha.5`、`0.2.1-rc.1`、`0.2.1-rc.2`、`0.2.1-rc.3`、`0.2.1-rc.4`、`0.2.1-rc.5`、`0.2.2-alpha.2`、`0.2.2-alpha.3`、`0.2.2-rc.1`、`0.2.2-rc.2`、`0.2.2-rc.3`、`0.2.2-rc.4`、`0.2.2-rc.5`、`0.2.3-alpha.1`、`0.2.3-alpha.2`、`0.2.3-alpha.3`、`0.2.3-alpha.4`、`0.3.0-alpha.1`、`0.3.0-rc.1`、`0.3.0-rc.2`、`0.3.0-rc.3`、`0.3.0-rc.4`（共 43 个版本，`0.1.1-rc.1` … `0.3.0-rc.4`）。插件基于 `@deepseek-ai/dsh-tools` / `@deepseek-ai/dsh-util-values` `0.3.0-rc.4` 构建，只使用公开契约（工具注册、客户端 slots + theme、bundle patch，以及 v3.9 起的会话状态记录接口）。插件同时声明 `engines.dsh`（`>=0.1.1-rc.1`），使 dsh ≥ 0.2.2-rc.5 运行时只依据该范围判断兼容性（更早的运行时仍回退校验 `package.json` 中列出的 `@deepseek-ai/dsh-*` peer 版本）。
+- **DSH**：`package.json` 的 `dsh.compatibility.dshReleases` 字段是发布兼容性的**唯一真源**（本 README 逐字镜像该字段；两者需同步更新）。以下官方版本声明为 `compatible`：`0.1.1-rc.1`、`0.1.2-alpha.4`、`0.1.2-alpha.5`、`0.1.2-rc.1`、`0.1.3-alpha.1`、`0.1.5-alpha.1`、`0.1.5-alpha.2`、`0.1.5-rc.1`、`0.1.5-rc.2`、`0.1.6-alpha.1`、`0.1.6-alpha.2`、`0.1.7-alpha.1`、`0.1.7-alpha.2`、`0.1.7-rc.1`、`0.1.7-rc.2`、`0.2.0-rc.1`、`0.2.0-rc.2`、`0.2.1-alpha.1`、`0.2.1-alpha.2`、`0.2.1-alpha.3`、`0.2.1-alpha.4`、`0.2.1-alpha.5`、`0.2.1-rc.1`、`0.2.1-rc.2`、`0.2.1-rc.3`、`0.2.1-rc.4`、`0.2.1-rc.5`、`0.2.2-alpha.2`、`0.2.2-alpha.3`、`0.2.2-rc.1`、`0.2.2-rc.2`、`0.2.2-rc.3`、`0.2.2-rc.4`、`0.2.2-rc.5`、`0.2.3-alpha.1`、`0.2.3-alpha.2`、`0.2.3-alpha.3`、`0.2.3-alpha.4`、`0.3.0-alpha.1`、`0.3.0-rc.1`、`0.3.0-rc.2`、`0.3.0-rc.3`、`0.3.0-rc.4`、`0.3.0-rc.5`、`0.4.0-alpha.1`、`0.4.0-alpha.2`（共 46 个版本，`0.1.1-rc.1` … `0.4.0-alpha.2`）。插件基于 `@deepseek-ai/dsh-tools` / `@deepseek-ai/dsh-util-values` `0.4.0-alpha.2` 构建，只使用公开契约（工具注册、客户端 slots + theme、bundle patch，以及 v3.9 起的会话状态记录接口）。插件同时声明 `engines.dsh`（`>=0.1.1-rc.1`），使 dsh ≥ 0.2.2-rc.5 运行时只依据该范围判断兼容性（更早的运行时仍回退校验 `package.json` 中列出的 `@deepseek-ai/dsh-*` peer 版本）。
 - **一次性 Profile 证据（真实，`dsh` CLI `0.1.1-rc.1`）**：在临时 `$DSH_HOME` 下
   `dsh plugin --profile <p> add <本仓库>` 约 449ms 完成安装；`dsh --profile <p>
   --dump-config` 正确合成 `iterate-plugin` bundle patch；`dsh plugin --profile <p>
@@ -400,6 +405,27 @@ validation:
 ——已声明为**可选 `peerDependencies`**，直接复用宿主自带的那一份，避免插件内
 再打包一份造成双模块实例（由 `dsh` 提供）；同时在 `devDependencies` 中精确锁版，
 供本地构建与测试，并与 `dsh.compatibility.dshReleases` 的最新条目保持一致。
+
+#### 上游采纳记录（v3.26.0 → dsh `0.4.0-alpha.2`）
+
+- **已采纳——直接子智能体编排。** `0.4.0-alpha.1` 移除了 `workflow` 工具与子智能体
+  结构化输出协议。注入的技能提示词现按实时工具列表分流：dsh ≤ 0.3.x 走经典
+  `workflow` 脚本，dsh 0.4+ 走直接子智能体编排协议（父智能体持有确定性工具、并行
+  评审子智能体以严格 JSON 读取最终回复、按文件修复子智能体经 `iterate_fix` 落盘、
+  等待时结束本轮、fail-closed 重试 / 回滚规则）。这是本轮运行时路径唯一必须的迁移。
+- **已核对、未使用：** `ctx.on` / `ctx.once`（调用时不传选项参数，满足仅接受对象
+  选项的规则）、Cordis 服务键（全部为单段名，不受 `.` → `:` 分隔符变更影响）、
+  `SessionPersistence` 的 `capabilities` / `reserveDeletion`、`agents.create`、
+  `AgentFactory.start`、`agent/request-finish`、Forge 及其六个子服务、
+  `dsh-agent-tool-presentation`、PTC `scoped-repl`、`Fiber.signal` / `task()`。
+- **已评估、记入 backlog 或属宿主侧：** `0.3.0-rc.5`（pwsh `description` 可省略、
+  后台转交状态）与 `0.4.0-alpha.2`（会话全文搜索、长会话流畅度、TS 7.1、工作区会话
+  删除、输入排序、滚动标记）均属宿主 / CLI 侧。`0.4.0-alpha.1` 的侧栏工作区操作 /
+  标记渲染插槽与辅助模型路由未来可成为插件交互面，已记入
+  `DESIGN-iterate-plugin.md` §11 与 `CHANGELOG.md` 3.26.0（本轮不实现，避免在 HTML
+  报告 + 协议迁移之上叠加半成品面板）。
+- 全部 `@deepseek-ai/dsh-*` devDependencies 精确锁到 `0.4.0-alpha.2`；
+  `@deepseek-ai/cordis` 锁到 `4.2.2-alpha.4`。
 
 #### 上游采纳记录（v3.8.0 → dsh `0.2.1-alpha.4`）
 
@@ -453,8 +479,8 @@ validation:
 
 插件遵循 dsh "everything-is-a-plugin" 架构：
 
-- **只做两件事** — 注入系统 prompt 教模型写 iterate workflow + 注册 20 个纯函数工具
-- **所有 orchestration 通过 dsh 原生 `workflow` + `agent` + `parallel` 完成**
+- **只做两件事** — 注入系统 prompt 教模型执行 iterate workflow（覆盖两条编排路线）+ 注册 20 个纯函数工具
+- **编排跟随宿主工具面** — dsh ≤ 0.3.x 运行经典 `workflow` 脚本（`workflow` + `agent` + `parallel`）；dsh 0.4+ 使用 dsh 的 `subagent` / `subagent_fork`，父智能体调用确定性 iterate 工具，由运行时投递完成通知
 - **核心逻辑全部纯函数**（去重 / 过滤 / 排序 / 收敛 / meta-audit / diff 计算 / 历史过滤 / 清理报告），可单元测试，无 I/O
 - **安全模型** — 文件写入限定在解析后的项目根目录内（路径遍历防护）；写文件前必备份，失败回滚；配置写入同样备份 + 回滚；`iterate_prune` 默认 dry-run、只清理 `.iterate/` 下产物、每次清理写日志；`iterate_fix` 对 content 设字符上限、`iterate_triage` 对 entries 设数量上限，防止异常超大负载
 - **UI 免构建** — `lib/client.js` 用 `React.createElement` 树 + 注入 `<style>` 标签，全部颜色走 `--dsw-*` 令牌，缺服务自动降级
@@ -475,7 +501,7 @@ npm test
 所有测试通过：
 
 - **全量单元测试 + 类型检查通过**（`npm test`、`npm run typecheck`——此处刻意不写具体数量以根除文档漂移，各版本量级见 `CHANGELOG.md`）
-- 覆盖：去重、过滤、排序、多轮收敛、meta-review 审计、路径安全、超时钳制、配置读写与回滚、triage 合并、diff 计算、checkpoint 校验、修复注册表、历史读取与过滤、prune 清理报告与 dry-run 语义、UI 纯函数（select-all 键、运行时状态指引）、**v3.2：经验银行、质量门禁、防御事件、审批门禁 fail-open 路径**、**v3.9：可移植报告（markdown + SARIF）**、**v3.11：无损 JSON 报告（完整归一化运行模型 + `.iterate/report.json` 持久化）**等
+- 覆盖：去重、过滤、排序、多轮收敛、meta-review 审计、路径安全、超时钳制、配置读写与回滚、triage 合并、diff 计算、checkpoint 校验、修复注册表、历史读取与过滤、prune 清理报告与 dry-run 语义、UI 纯函数（select-all 键、运行时状态指引）、**v3.2：经验银行、质量门禁、防御事件、审批门禁 fail-open 路径**、**v3.9：可移植报告（markdown + SARIF）**、**v3.11：无损 JSON 报告（完整归一化运行模型 + `.iterate/report.json` 持久化）**、**v3.26：自包含 HTML 报告渲染器 / 转义 / `.iterate/report.html`、观测台 HTML 与 Markdown 下载 MIME、直接子智能体编排协议契约**等
 
 ---
 

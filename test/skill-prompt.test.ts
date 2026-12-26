@@ -724,3 +724,91 @@ describe('ITERATE_SKILL_PROMPT canonical workflow scripts (runtime)', () => {
     }
   })
 })
+
+describe('ITERATE_SKILL_PROMPT direct subagent protocol (dsh 0.4+)', () => {
+  it('routes by whether the workflow tool exists and documents the direct protocol before the legacy scripts', () => {
+    const routing = ITERATE_SKILL_PROMPT.indexOf('### Orchestration tool selection (read first)')
+    const direct = ITERATE_SKILL_PROMPT.indexOf('## Direct Subagent Orchestration Protocol')
+    const legacy = ITERATE_SKILL_PROMPT.indexOf('### Dry-run mode workflow')
+    assert.ok(routing > 0, 'routing section must exist')
+    assert.ok(direct > routing, 'direct protocol must follow the routing section')
+    assert.ok(legacy > direct, 'legacy workflow-only scripts must follow the direct protocol')
+    assert.match(ITERATE_SKILL_PROMPT, /No `workflow` tool[^\n]*dsh 0\.4\.0-alpha\.1/)
+    assert.ok(ITERATE_SKILL_PROMPT.includes('NEVER pass `schema` / `outputSchema`'))
+    assert.ok(ITERATE_SKILL_PROMPT.includes('Workflow script contract (legacy `workflow` tool only)'))
+  })
+
+  it('names the dsh 0.4 delegation and control tools', () => {
+    for (const marker of [
+      '`subagent`',
+      '`subagent_fork`',
+      '`send_message`',
+      '`wait_agent`',
+      '`list_agents`',
+      '`list_subagent_models`',
+      'END YOUR TURN',
+    ]) {
+      assert.ok(ITERATE_SKILL_PROMPT.includes(marker), `prompt must mention ${marker}`)
+    }
+  })
+
+  it('keeps deterministic iterate tools in the parent and delegates only reviewers + per-file fixers', () => {
+    assert.ok(ITERATE_SKILL_PROMPT.includes('## Direct Subagent Orchestration Protocol'))
+    assert.ok(ITERATE_SKILL_PROMPT.includes('Deterministic iterate tools run in your own context'))
+    assert.ok(ITERATE_SKILL_PROMPT.includes('never delegate these'))
+    assert.ok(ITERATE_SKILL_PROMPT.includes('`iterate_review` (plan / aggregate / meta-review)'))
+    assert.ok(ITERATE_SKILL_PROMPT.includes('One fixer handles all findings for its file serially'))
+    assert.ok(ITERATE_SKILL_PROMPT.includes('Never run two fixers against the same file at once'))
+    assert.ok(ITERATE_SKILL_PROMPT.includes('Fixers are the ONLY agents allowed to write files; reviewers read only'))
+  })
+
+  it('teaches parallel launch, concurrency cap, no polling, and route verification', () => {
+    assert.ok(ITERATE_SKILL_PROMPT.includes('in ONE assistant message'))
+    assert.ok(ITERATE_SKILL_PROMPT.includes('default concurrency cap is 8'))
+    assert.ok(ITERATE_SKILL_PROMPT.includes('Do NOT poll `list_agents`') || ITERATE_SKILL_PROMPT.includes('do NOT poll `list_agents`'))
+    assert.ok(ITERATE_SKILL_PROMPT.includes('verified the route with `list_subagent_models`'))
+    assert.ok(ITERATE_SKILL_PROMPT.includes('Never invent a provider/model id'))
+    assert.ok(ITERATE_SKILL_PROMPT.includes('`schema`, `outputSchema`, `label`, `phase`'))
+  })
+
+  it('defines the strict JSON return contract, fence stripping, balanced extraction and single retry', () => {
+    assert.ok(ITERATE_SKILL_PROMPT.includes('Strict JSON return contract for reviewers'))
+    assert.ok(ITERATE_SKILL_PROMPT.includes('strip an optional surrounding JSON code fence') || ITERATE_SKILL_PROMPT.includes('Strip whitespace and an optional surrounding JSON code fence'))
+    assert.ok(ITERATE_SKILL_PROMPT.includes('string-aware brace matching'))
+    assert.ok(ITERATE_SKILL_PROMPT.includes('send ONE `send_message`'))
+    assert.ok(ITERATE_SKILL_PROMPT.includes('drop that child\'s result and count that reviewer as failed'))
+  })
+
+  it('preserves the fail-closed loop guarantees in the direct sequences', () => {
+    for (const marker of [
+      'If the last entry of `agg.schemaValidation` has `valid:false`',
+      'At most 3 attempts total',
+      'roundUnusable = schemaInvalid || !reviewersOk',
+      'never report the run as cleanly converged',
+      'iterate_quality_gate({operation:"compute", dimensions:dims, findings: finalReport.findings, findingsByRound})',
+      'iterate_checkpoint({operation:"clear"})',
+      'Clear the checkpoint ONLY when the run finished cleanly',
+      'iterate_rollback({id})',
+      'validation_unavailable',
+      'zero_validation_results',
+      'converged_unverified',
+      'Unverified runs bank NOTHING',
+    ]) {
+      assert.ok(ITERATE_SKILL_PROMPT.includes(marker), `direct protocol must include ${marker}`)
+    }
+    // Dry-run ends with no writes; normal mode keeps fixers behind iterate_fix.
+    const direct = ITERATE_SKILL_PROMPT.slice(
+      ITERATE_SKILL_PROMPT.indexOf('## Direct Subagent Orchestration Protocol'),
+      ITERATE_SKILL_PROMPT.indexOf('### Dry-run mode workflow'),
+    )
+    assert.ok(direct.includes('In dry-run NEVER call a fixer, `iterate_fix`'))
+    assert.ok(direct.includes('applies atomic findings for ONE file through `iterate_fix`'))
+    assert.equal([...direct.matchAll(/```js/g)].length, 0, 'direct protocol must not add workflow scripts')
+  })
+
+  it('still keeps exactly the two legacy canonical scripts after the direct protocol', () => {
+    assert.equal(extractWorkflowScripts().length, 2)
+    assert.ok(extractWorkflowScripts()[0]!.includes('phase(\'plan\')'))
+    assert.ok(extractWorkflowScripts()[1]!.includes('phase(\'preflight\')'))
+  })
+})

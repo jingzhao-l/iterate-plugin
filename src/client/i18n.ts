@@ -285,6 +285,9 @@ export const EN: Record<string, string> = {
   '导出 JSON 报告': 'Export JSON report',
   '导出完整运行模型的 JSON（供 CI 仪表盘 / PR 机器人消费，无损格式）':
     'Export the complete run model as JSON (lossless, for CI dashboards / PR bots)',
+  '导出 HTML 报告': 'Export HTML report',
+  '导出自包含的单文件 HTML 运行报告（内联样式、无脚本，离线浏览器可直接打开）':
+    'Export a self-contained single-file HTML run report (inline styles, no scripts, opens offline in any browser)',
   '观测台页签（快捷键 1-9 / 0 / -）': 'Observatory tabs (keys 1-9 / 0 / -)',
   '{a0}（按 {a1} 切换）': '{a0} (press {a1})',
   '{a0}（按 - 切换）': '{a0} (press -)',

@@ -134,6 +134,7 @@ import {
   renderRunReportMarkdown, // Markdown run report (PR-pasteable)
   renderRunReportSarif, // SARIF 2.1.0 log (CI / Code Scanning)
   renderRunReportJson, // full normalized run model (CI dashboards / PR bots)
+  renderRunReportHtml, // self-contained single-file HTML report (browser / handoff)
   runReportFilename, // deterministic download filename
 } from '../report-render.ts'
 // v3.23: cross-session quality trend model — shared verbatim with the server
@@ -1117,10 +1118,10 @@ function copyText(text: string): Promise<boolean> {
  * download was actually initiated (fails silently when the DOM/Blob APIs are
  * unavailable, e.g. in a sandboxed renderer without scripting).
  */
-function downloadTextFile(filename: string, text: string): boolean {
+function downloadTextFile(filename: string, text: string, mime = 'application/json;charset=utf-8'): boolean {
   if (typeof document === 'undefined' || typeof Blob === 'undefined' || typeof URL === 'undefined') return false
   try {
-    const blob = new Blob([text], { type: 'application/json;charset=utf-8' })
+    const blob = new Blob([text], { type: mime })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
@@ -2935,14 +2936,21 @@ function ObservatoryPanel(props: SlotProps) {
    *  SARIF 2.1.0 (CI / GitHub Code Scanning). Rendered from the SAME shared
    *  data model as the `iterate_report` tool, so the button and the tool can
    *  never disagree. Download-first with a copy fallback, like `exportObservatory`. */
-  const exportReport = (format: 'markdown' | 'sarif' | 'json') => {
+  const exportReport = (format: 'markdown' | 'sarif' | 'json' | 'html') => {
     if (!manifest) return
     const extra = { qualityGate, experienceBank, defenseEvents }
     const content = format === 'sarif'
       ? JSON.stringify(renderRunReportSarif(manifest, extra), null, 2)
       : format === 'json'
         ? JSON.stringify(renderRunReportJson(manifest, extra), null, 2)
-        : renderRunReportMarkdown(manifest, extra, { lang: getLang() })
+        : format === 'html'
+          ? renderRunReportHtml(manifest, extra, { lang: getLang() })
+          : renderRunReportMarkdown(manifest, extra, { lang: getLang() })
+    const mime = format === 'html'
+      ? 'text/html;charset=utf-8'
+      : format === 'markdown'
+        ? 'text/markdown;charset=utf-8'
+        : 'application/json;charset=utf-8'
     const filename = runReportFilename(format)
     const key = `report-${format}`
     const flash = () => {
@@ -2950,7 +2958,7 @@ function ObservatoryPanel(props: SlotProps) {
       if (copyTimer.current) clearTimeout(copyTimer.current)
       copyTimer.current = setTimeout(() => setCopiedKey((cur) => (cur === key ? null : cur)), 1600)
     }
-    if (downloadTextFile(filename, content)) { flash(); return }
+    if (downloadTextFile(filename, content, mime)) { flash(); return }
     copyText(content).then((ok) => {
       if (!ok) { setCopyFailText(content); return }
       flash()
@@ -4788,6 +4796,13 @@ function ObservatoryPanel(props: SlotProps) {
               onClick: () => exportReport('json'),
               title: t('导出完整运行模型的 JSON（供 CI 仪表盘 / PR 机器人消费，无损格式）'),
             }, copiedKey === 'report-json' ? t('已导出') : t('导出 JSON 报告')),
+            // v3.26: self-contained single-file HTML report — inline CSS, no
+            // scripts, no external assets; opens offline in any browser.
+            React.createElement('button', {
+              className: 'iterate-btn', 'data-copied': copiedKey === 'report-html' ? '' : undefined,
+              onClick: () => exportReport('html'),
+              title: t('导出自包含的单文件 HTML 运行报告（内联样式、无脚本，离线浏览器可直接打开）'),
+            }, copiedKey === 'report-html' ? t('已导出') : t('导出 HTML 报告')),
             // Gap #4: `.iterate/` artifacts are unreachable from the browser;
             // this copies the one instruction that makes the model echo them
             // into the session stream (which is what every panel scans).

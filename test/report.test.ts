@@ -16,6 +16,7 @@ import {
   renderRunReportMarkdown,
   renderRunReportSarif,
   renderRunReportJson,
+  renderRunReportHtml,
   renderRunReportFence,
   renderRunReport,
   runReportFilename,
@@ -129,7 +130,7 @@ describe('renderRunReportMarkdown', () => {
   })
 
   it('is registered in REPORT_FORMATS', () => {
-    assert.deepEqual(REPORT_FORMATS, ['markdown', 'sarif', 'json', 'fence'])
+    assert.deepEqual(REPORT_FORMATS, ['markdown', 'sarif', 'json', 'html', 'fence'])
   })
 })
 
@@ -219,6 +220,7 @@ describe('renderRunReport / runReportFilename', () => {
   it('dispatches by format and defaults to markdown', () => {
     assert.equal(typeof renderRunReport('sarif', sampleManifest(), {}), 'object')
     assert.equal(typeof renderRunReport('json', sampleManifest(), {}), 'object')
+    assert.equal(typeof renderRunReport('html', sampleManifest(), {}), 'string')
     assert.equal(typeof renderRunReport('markdown', sampleManifest(), {}), 'string')
     assert.equal(typeof renderRunReport('bogus', sampleManifest(), {}), 'string')
   })
@@ -226,6 +228,7 @@ describe('renderRunReport / runReportFilename', () => {
     assert.equal(runReportFilename('markdown', { now: '2026-10-18T01:02:03.000Z' }), 'iterate-report-2026-10-18T01-02-03-000Z.md')
     assert.equal(runReportFilename('sarif', { now: '2026-10-18T01:02:03.000Z' }), 'iterate-report-2026-10-18T01-02-03-000Z.sarif')
     assert.equal(runReportFilename('json', { now: '2026-10-18T01:02:03.000Z' }), 'iterate-report-2026-10-18T01-02-03-000Z.json')
+    assert.equal(runReportFilename('html', { now: '2026-10-18T01:02:03.000Z' }), 'iterate-report-2026-10-18T01-02-03-000Z.html')
     // the fence format reuses the Markdown extension (it IS markdown).
     assert.equal(runReportFilename('fence', { now: '2026-10-18T01:02:03.000Z' }), 'iterate-report-2026-10-18T01-02-03-000Z.md')
   })
@@ -463,6 +466,198 @@ describe('iterate_report tool', () => {
     const root = seedProject()
     try {
       await assert.rejects(() => tool({ format: 'xlsx', path: root }), /format/)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+})
+
+
+describe('renderRunReportHtml', () => {
+  it('renders a self-contained single-file HTML report with inline CSS and no scripts', () => {
+    const html = renderRunReportHtml(sampleManifest(), sampleExtra(), { now: '2026-12-26T00:00:00.000Z', toolVersion: '3.26.0' })
+    assert.match(html, /^<!DOCTYPE html>\n<html lang="zh-CN">/)
+    assert.match(html, /<meta charset="utf-8">/)
+    assert.match(html, /<meta name="viewport" content="width=device-width, initial-scale=1">/)
+    assert.match(html, /<style>[\s\S]*<\/style>/)
+    assert.match(html, /<title>iterate 运行报告 · /)
+    assert.doesNotMatch(html, /<script\b/i, 'HTML report must not contain any script tag')
+    assert.doesNotMatch(html, /<link\b/i, 'HTML report must not load external assets')
+    assert.doesNotMatch(html, /@import|url\(/i, 'inline CSS must not reference external resources')
+    assert.doesNotMatch(html, /<img\b/i, 'no images are embedded')
+    // Summary metrics + hero.
+    assert.match(html, /iterate-plugin · v3\.26\.0/)
+    assert.match(html, /make it green/)
+    assert.match(html, /发现|质量闸门/)
+    // Convergence bars.
+    assert.match(html, /class="chart-row"/)
+    assert.match(html, /style="width:\d+%"/)
+    // Quality gate details.
+    assert.match(html, /1 critical finding present/)
+    assert.match(html, /security/)
+    assert.match(html, /70/)
+    // Findings + fixes + validations + defense + experience bank.
+    assert.match(html, /guard the \| pipe/)
+    assert.match(html, /add a check/)
+    assert.match(html, /sql injection/)
+    assert.match(html, /src\/a\.ts:12/)
+    assert.match(html, /fix-1|guard/)
+    assert.match(html, /npm test/)
+    assert.match(html, /rolled back/)
+    assert.match(html, /exp-1/)
+    assert.match(html, /<\/html>\n$/)
+  })
+
+  it('honours lang=en and lang=zh', () => {
+    const en = renderRunReportHtml(sampleManifest(), sampleExtra(), { lang: 'en' })
+    assert.match(en, /<html lang="en">/)
+    assert.match(en, /<h1>iterate run report<\/h1>/)
+    assert.match(en, /Quality gate/)
+    const zh = renderRunReportHtml(sampleManifest(), sampleExtra(), { lang: 'zh' })
+    assert.match(zh, /<html lang="zh-CN">/)
+    assert.match(zh, /<h1>iterate 运行报告<\/h1>/)
+    assert.match(zh, /质量门禁/)
+  })
+
+  it('renders an explicit empty state when nothing ran', () => {
+    const html = renderRunReportHtml(null, null, { lang: 'en' })
+    assert.match(html, /^<!DOCTYPE html>/)
+    assert.match(html, /No records/)
+    assert.match(html, /—/)
+    assert.doesNotMatch(html, /<script\b/i)
+  })
+
+  it('escapes hostile data everywhere (findings, project, gate, defense, experience)', () => {
+    const b = new ReviewTranscriptBuilder({
+      project: '<img src=x onerror=alert(1)> & "proj"',
+      mode: 'normal',
+      taskMode: 'iterate',
+      approval: 'ask',
+      goal: '<script>alert("goal")</script>',
+      maxRounds: 2,
+    })
+    b.roundStart(1, 2)
+    b.reviewerSnapshot('dim"><b>x</b>', [
+      {
+        dimension: 'dim"><b>x</b>',
+        file: '<svg onload=alert(1)>.ts',
+        line: 5,
+        severity: 'high',
+        summary: '<script>alert("finding")</script>',
+        failure_scenario: 'a </td></tr><script>bad()</script>',
+        suggested_fix: 'use & < > " \' safely',
+        is_atomic: true,
+      },
+    ])
+    b.finish('converged')
+    const manifest = b.serialize()
+    const extra = {
+      qualityGate: {
+        overallStatus: 'fail',
+        overallScore: 10,
+        passedChecks: 0,
+        totalChecks: 1,
+        verificationPassRate: 0,
+        failReason: '<script>gate</script>',
+        dimensions: [{ dimension: '<i>dim</i>', status: 'fail', score: 0, findingsCount: 1, fixedCount: 0, convergenceRate: 0 }],
+      },
+      experienceBank: {
+        entries: [{ id: '<b>exp</b>', pattern: '<script>pattern</script>', description: 'a & b', hitCount: 1 }],
+        totalHits: 1,
+      },
+      defenseEvents: {
+        events: [{ severity: 'high', type: '<em>type</em>', round: 1, description: '<script>defense</script>', outcome: '' }],
+      },
+    }
+    const html = renderRunReportHtml(manifest, extra, { lang: 'en' })
+    // No raw script/event-handler markup survives unescaped.
+    assert.doesNotMatch(html, /<script\b/i)
+    assert.doesNotMatch(html, /<img\b/i)
+    assert.doesNotMatch(html, /<svg\b/i)
+    assert.doesNotMatch(html, /<[^>]*\sonerror=/i, 'no raw event-handler attribute in any tag')
+    assert.doesNotMatch(html, /<b>x<\/b>/)
+    assert.ok(html.includes('&lt;script&gt;alert(&quot;finding&quot;)&lt;/script&gt;'))
+    assert.ok(html.includes('&lt;script&gt;gate&lt;/script&gt;'))
+    assert.ok(html.includes('&lt;script&gt;defense&lt;/script&gt;'))
+    assert.ok(html.includes('&lt;script&gt;pattern&lt;/script&gt;'))
+    assert.ok(html.includes('&lt;img src=x onerror=alert(1)&gt; &amp; &quot;proj&quot;'))
+    assert.ok(html.includes('use &amp; &lt; &gt; &quot; &#39; safely'))
+    assert.ok(html.includes('&lt;em&gt;type&lt;/em&gt;'))
+    // Severity/class attributes are chosen from an allowlist, never reflected.
+    assert.match(html, /class="pill sev-high"/)
+  })
+
+  it('defaults an unknown severity to the low class (no attribute injection)', () => {
+    const b = new ReviewTranscriptBuilder({ project: 'p', mode: 'normal', taskMode: 'iterate', approval: 'ask', goal: 'g', maxRounds: 1 })
+    b.roundStart(1, 1)
+    b.reviewerSnapshot('d', [{ dimension: 'd', file: 'a.ts', line: 1, severity: '"><script>x</script>', summary: 's', is_atomic: true }])
+    b.finish('converged')
+    const html = renderRunReportHtml(b.serialize(), null, { lang: 'en' })
+    assert.match(html, /class="pill sev-low"/)
+    assert.doesNotMatch(html, /<script\b/i)
+  })
+})
+
+describe('iterate_report tool — html format', () => {
+  function seedProject(): string {
+    const root = mkdtempSync(join(tmpdir(), 'iterate-report-html-'))
+    mkdirSync(join(root, '.iterate'), { recursive: true })
+    writeFileSync(join(root, '.iterate', 'transcript.json'), JSON.stringify(sampleManifest()), 'utf-8')
+    writeFileSync(join(root, '.iterate', 'quality-gate.json'), JSON.stringify(sampleExtra().qualityGate), 'utf-8')
+    writeFileSync(join(root, '.iterate', 'experience.json'), JSON.stringify(sampleExtra().experienceBank), 'utf-8')
+    writeFileSync(join(root, '.iterate', 'defense-events.json'), JSON.stringify(sampleExtra().defenseEvents), 'utf-8')
+    return root
+  }
+
+  it('renders a self-contained HTML string without writing', async () => {
+    const tool = captureReportTool()
+    const root = seedProject()
+    try {
+      const res = (await tool({ format: 'html', lang: 'en', path: root })) as Record<string, unknown>
+      assert.equal(res.ok, true)
+      assert.equal(res.format, 'html')
+      assert.equal(res.written, false)
+      assert.equal(res.findings, 2)
+      assert.equal(res.reportPath, undefined)
+      const content = String(res.content)
+      assert.match(content, /^<!DOCTYPE html>\n<html lang="en">/)
+      assert.match(content, /<h1>iterate run report<\/h1>/)
+      assert.match(content, /<style>[\s\S]*<\/style>/)
+      assert.doesNotMatch(content, /<script\b/i)
+      assert.match(content, /src\/a\.ts:12/)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('persists the HTML report under .iterate/report.html when write:true', async () => {
+    const tool = captureReportTool()
+    const root = seedProject()
+    try {
+      const res = (await tool({ format: 'html', write: true, path: root })) as Record<string, unknown>
+      assert.equal(res.ok, true)
+      assert.equal(res.written, true)
+      const reportPath = String(res.reportPath)
+      assert.match(reportPath, /\.iterate\/report\.html$/)
+      assert.equal(existsSync(reportPath), true)
+      const onDisk = readFileSync(reportPath, 'utf-8')
+      assert.match(onDisk, /^<!DOCTYPE html>/)
+      assert.doesNotMatch(onDisk, /<script\b/i)
+      assert.ok(onDisk.includes('quality') || onDisk.includes('质量'))
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('degrades to a valid empty HTML document when nothing ran', async () => {
+    const tool = captureReportTool()
+    const root = mkdtempSync(join(tmpdir(), 'iterate-report-html-empty-'))
+    try {
+      const res = (await tool({ format: 'html', lang: 'en', path: root })) as Record<string, unknown>
+      assert.equal(res.ok, true)
+      assert.equal(res.findings, 0)
+      assert.match(String(res.content), /^<!DOCTYPE html>/)
+      assert.match(String(res.content), /No records/)
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

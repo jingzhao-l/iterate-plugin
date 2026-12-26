@@ -3,7 +3,7 @@
  *
  *   iterate_report — render the current iterate run into a portable report.
  *
- * Two formats, one normalized data model (shared with the client export
+ * Five formats, one normalized data model (shared with the client export
  * buttons via `src/report-render.ts`, so the on-screen export and this tool
  * can never drift):
  *
@@ -14,6 +14,13 @@
  *                  iterate findings as code-scanning results (ruleId =
  *                  dimension, severity → error/warning/note, file+line
  *                  locations, suggested fix attached).
+ *   - `json`     — the complete normalized run model (lossless) for CI
+ *                  dashboards and PR bots.
+ *   - `html`     — a self-contained single-file HTML report (inline CSS, no
+ *                  scripts, no external assets) for release notes, PRs and
+ *                  browser handoff.
+ *   - `fence`    — the normalized JSON wrapped in the ```iterate-report fence
+ *                  Chat renders as an interactive run card.
  *
  * Reads only local state (`.iterate/transcript.json` + the quality / experience
  * / defense stores) and writes only `.iterate/report.<ext>` when `write:true`.
@@ -31,7 +38,7 @@ import { readExperienceBank } from "./experience-store.js";
 import { readDefenseEvents } from "./defense-store.js";
 import { readTrendSummary } from "./trend-store.js";
 import { resultHeadline } from "./present.js";
-import { renderRunReportMarkdown, renderRunReportSarif, renderRunReportJson, renderRunReportFence, REPORT_FORMATS } from "../report-render.js";
+import { renderRunReportMarkdown, renderRunReportSarif, renderRunReportJson, renderRunReportHtml, renderRunReportFence, REPORT_FORMATS } from "../report-render.js";
 /** Formats accepted by the tool (kept in sync with the shared renderer). */
 const FORMATS = new Set(REPORT_FORMATS);
 /** Read the persisted transcript manifest, tolerating a missing/garbled file. */
@@ -52,7 +59,7 @@ function readManifest(projectRoot) {
 }
 /**
  * Register the `iterate_report` tool.
- * Renders the current run into a Markdown or SARIF report.
+ * Renders the current run into a Markdown, SARIF, JSON, HTML or fence report.
  */
 export function registerReportTool(ctx) {
     ctx.tools.register(defineTool({
@@ -75,20 +82,23 @@ export function registerReportTool(ctx) {
             'experience bank, defense events) — the lossless format for CI dashboards and PR bots. ' +
             '`format:"fence"` renders the same JSON wrapped in the ```iterate-report fence Chat shows as an ' +
             'interactive run card — paste it into a reply and the reader gets metrics, the quality gate, the ' +
-            'top findings and copy actions instead of raw JSON. ' +
+            'top findings and copy actions instead of raw JSON. `format:"html"` renders a self-contained ' +
+            'single-file HTML report (inline CSS, no scripts, no external assets) with the summary metrics, ' +
+            'convergence bars, quality gate, findings, fixes, validations, defense events and experience bank — ' +
+            'opens offline in any browser for release notes / PRs / handoff. ' +
             'Set `write:true` to also persist the report under `.iterate/report.md` / `.iterate/report.sarif` ' +
-            '/ `.iterate/report.json` (or `.iterate/report.md` for the fence) and get the path back. ' +
+            '/ `.iterate/report.json` / `.iterate/report.html` (or `.iterate/report.md` for the fence) and get the path back. ' +
             '`lang` selects the report language (zh | en). ' +
             'Read-only apart from the optional report file; never touches source files.',
         parameters: {
             format: {
                 type: 'string',
-                description: 'Report format: "markdown" (default), "sarif", "json", or "fence".',
-                enum: ['markdown', 'sarif', 'json', 'fence'],
+                description: 'Report format: "markdown" (default), "sarif", "json", "html", or "fence".',
+                enum: ['markdown', 'sarif', 'json', 'html', 'fence'],
             },
             write: {
                 type: 'boolean',
-                description: 'When true, persist the report to `.iterate/report.md` / `.iterate/report.sarif` / `.iterate/report.json` and return its path. Default: false.',
+                description: 'When true, persist the report to `.iterate/report.md` / `.iterate/report.sarif` / `.iterate/report.json` / `.iterate/report.html` and return its path. Default: false.',
             },
             lang: {
                 type: 'string',
@@ -192,6 +202,10 @@ export function registerReportTool(ctx) {
                     content = JSON.stringify(doc, null, 2);
                     findings = doc.findings.length;
                 }
+                else if (format === 'html') {
+                    content = renderRunReportHtml(manifest, extra, { lang });
+                    findings = renderRunReportJson(manifest, extra).findings.length;
+                }
                 else if (format === 'fence') {
                     // The ```iterate-report fence Chat renders as an interactive card.
                     content = renderRunReportFence(manifest, extra);
@@ -216,7 +230,7 @@ export function registerReportTool(ctx) {
                 try {
                     const dir = iterateDir(projectRoot);
                     mkdirSync(dir, { recursive: true });
-                    reportPath = `${dir}/report.${format === 'sarif' ? 'sarif' : format === 'json' ? 'json' : 'md'}`;
+                    reportPath = `${dir}/report.${format === 'sarif' ? 'sarif' : format === 'json' ? 'json' : format === 'html' ? 'html' : 'md'}`;
                     // Atomic write (tmp + rename + fsync) so a crash mid-write never
                     // leaves a truncated report for the observatory / CI consumer.
                     writeTextAtomic(reportPath, content);

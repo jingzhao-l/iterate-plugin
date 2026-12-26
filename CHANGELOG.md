@@ -5,6 +5,148 @@ All notable changes to iterate-plugin will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.26.0] - 2026-12-26
+
+HTML 运行报告导出（`iterate_report format:"html"` + 观测台导出栏「导出 HTML 报告」）+
+dsh 0.4+ 直接子智能体编排协议 + dsh `0.3.0-rc.5` / `0.4.0-alpha.1` / `0.4.0-alpha.2`
+兼容迁移（46 个兼容版本）。此前运行报告只有 Markdown / SARIF / JSON / 聊天卡片四种
+形态，用户要把 run 分享给不跑 CI 的同事或离线存档时，只能看原始 Markdown 或把 JSON
+交给别的工具渲染；另外 dsh `0.4.0-alpha.1` 移除了 `workflow` 工具与子智能体结构化
+输出，旧提示词仍要求模型调用 `workflow`，会让插件在最新宿主上直接跑不起来。本轮同时
+补上「可离线打开的自包含 HTML 报告」与「无 workflow 工具时的对等编排协议」。按语义化
+版本是一次 minor（新增导出格式 + F8 按钮 + 提示词协议迁移，纯增量）。
+
+- **`iterate_report` 新增 `format:"html"`**：`src/report-render.ts` 新增
+  `renderRunReportHtml(manifest, extra, opts)`，产出**自包含单文件 HTML**——内联 CSS
+  （无 `@import` / `url()` / 外链）、**无 `<script>`、无图片或任何外部资源**，离线双击
+  即可在浏览器打开。内容覆盖运行头部与摘要指标、每轮收敛进度条、质量门禁（状态 / 总分
+  / 验证通过率 / 失败理由 / 分维度评分与收敛率）、发现（严重度 / 维度 / 位置 / 摘要 /
+  失败场景 / 建议修法）、修复、验证、防御事件与经验银行；中英双语（`lang: "zh" | "en"`，
+  默认跟随配置语言），无运行记录时渲染显式空态。`REPORT_FORMATS` 与
+  `runReportFilename("html")` 同步扩展（`.html`），`write:true` 持久化到
+  `.iterate/report.html`（原子写）。
+- **HTML 安全硬化**：所有来自项目名、模型输出、文件路径、finding 摘要/建议/场景、
+  门禁/防御/经验字段的字符串一律经 `escHtml` 转义（`& < > " '`）；严重度 CSS 类只从
+  `critical/high/medium/low` 白名单映射（未知值回退 `low`），属性值不反射用户输入——
+  敌意数据无法注入标签、事件处理器或属性。收敛条宽度夹取在 0–100 的整数百分比。
+- **观测台导出栏新增「导出 HTML 报告」按钮**：位于 JSON 导出按钮之后，调用共享渲染器
+  生成当前会话 run 的 HTML 并以 `text/html;charset=utf-8` 下载
+  `iterate-report-<timestamp>.html`；下载不可用时回退剪贴板复制，剪贴板也不可用时原样
+  展示导出文档供手动复制（沿用既有复制失败回退面板）。Markdown 导出现在显式使用
+  `text/markdown;charset=utf-8`（JSON / SARIF 继续 `application/json;charset=utf-8`）。
+  2 个新英文文案键，中英双语齐备。
+- **dsh 0.4+ 直接子智能体编排协议（`src/skill-prompt.ts`）**：dsh `0.4.0-alpha.1`
+  移除 `workflow` 工具与子智能体结构化输出（`schema` / `outputSchema`）。提示词新增
+  **Orchestration tool selection (read first)**：存在 `workflow` 工具（dsh ≤ 0.3.x）
+  可运行既有两段经典脚本（仍在提示词中，标注 `legacy workflow tool only`，并把两份
+  ```js 脚本原样保留）；无 `workflow` 工具（dsh 0.4+）时禁止调用不存在的工具或传
+  `schema`，改走**Direct Subagent Orchestration Protocol**：
+  - **职责划分**：确定性 iterate 工具（`iterate_config` / `iterate_review` /
+    `iterate_transcript` / `iterate_validate` / `iterate_decision_log` /
+    `iterate_checkpoint` / `iterate_quality_gate` / `iterate_report` /
+    `iterate_experience` / `iterate_triage` / `iterate_status` / `iterate_history` /
+    `iterate_defense_events`）全部由父智能体直接调用；只有只读评审子智能体和按文件
+    串行修复子智能体被委派。评审者只读、绝不改文件或调 `iterate_fix`；修复者只经
+    `iterate_fix` 落盘（同一文件串行、不同文件并行），父智能体不直接改文件。
+  - **委派契约**：`subagent`（或 `subagent_fork`）只传 `description` + 自包含 `prompt`
+    （+ 可选确定性 `name`）；路由字段 `provider` / `model` / `reasoning_effort` 仅在
+    schema 暴露且经 `list_subagent_models` 验证后才可传；绝不传 `schema` /
+    `outputSchema` / `label` / `phase`。同一轮所有独立评审者在**单条** assistant 消息
+    并行启动，默认并发上限 8（超出分批）；等待完成通知时**结束本轮**，不轮询
+    `list_agents` / 不 sleep；`wait_agent` 只在需要显式阻塞时用；`send_message` 用于
+    纠偏或重试。
+  - **严格 JSON 返回契约**：评审提示追加固定 JSON 形状与 `readFiles`；父解析器依次
+    剥离空白/可选 JSON 围栏、用字符串感知的括号配对提取首个平衡 `{...}`、`JSON.parse`
+    并做形状校验；解析或形状失败时向该命名子智能体发**一次** `send_message` 要求仅返回
+    严格 JSON 再解析一次，仍失败则丢弃并计为该评审者失败；合法 JSON 内的坏 finding
+    交给 `iterate_review aggregate` 的 schema 校验（不手筛）。
+  - **与经典脚本等价的 fail-closed 序列**：dry-run 与 normal 全流程逐步写明——每轮读
+    steering、聚合、schema 无效重试 ≤ 3 次后停止（`schema_invalid` /
+    `no_usable_reviewer_output`，绝不当作收敛）、质量门禁只以仍开放的 findings 计算、
+    验证失败回滚全部本轮修复并记 `rollback` 防御事件、`allowed:false` 配置错误不回滚
+    直接中止、验证工具失败 / 零结果按 fail-closed 中止（`validation_unavailable` /
+    `zero_validation_results`）、未验证运行不写经验银行、断点仅干净收尾时清除、abort
+    后保留断点供续跑、防御事件在回滚 / 前置失败 / 修复被拒时记录。宿主两种编排面都
+    不存在时要求直接告知用户而不是模拟闭环。
+- **dsh 上游三连发布全文核验（`0.3.0-rc.5` / `0.4.0-alpha.1` / `0.4.0-alpha.2`）**：
+  - **`0.3.0-rc.5`**：仅 pwsh 工具 `description` 可省略与前台命令超时转后台的状态显示，
+    属宿主 / CLI 侧，无插件面可消费能力。
+  - **`0.4.0-alpha.1` 已适配**：移除 `workflow` 工具 → 直接子智能体编排协议（见上）；
+    移除子智能体结构化输出协议 → 评审者读最终回复的严格 JSON 契约 + `send_message`
+    重试；Cordis 服务键 `.` → `:`（本插件所有 `ctx.get` 均为单段名，不受影响）；
+    `ctx.on` / `ctx.once` 仅接受 `EventOptions` 对象（本插件两处调用均不传第三参，且
+    `src/client/index.ts` 对 `ctx.on` 做 typeof 防御探测）；devDeps 对齐
+    `0.4.0-alpha.2` 与 `@deepseek-ai/cordis` `4.2.2-alpha.4`。
+  - **`0.4.0-alpha.1` breaking 逐条核验未使用**：`agentCarrier` /
+    `parentAgentOptionsForDelegation`、`agent/request-finish`（取代
+    `agent/request-error`）、`AgentFactory.start`、Session fork 统一、Forge 拆出
+    worktree 逻辑、`SessionPersistence.capabilities` / `reserveDeletion`、
+    `dsh-agent-tool-presentation`、PTC `tools:sdk` 提示词结构调整、`run_code` 沙箱
+    提权继承。
+  - **`0.4.0-alpha.2` breaking 核验未使用**：`Fiber.signal` / `task()`、`agents.create`
+    取代 `AgentLoop.create`、Forge 拆分为六个子服务、PTC 统一 `scoped-repl`、
+    `workspace/session-stop` 参数调整、默认 TS 7.1。
+  - **不可转化 / 宿主侧（具体理由）**：`0.4.0-alpha.1` 的辅助模型配置（标题 / 翻译 /
+    时间线 / 自动审查任务模型选择，宿主配置面）、多目录工作区（插件通过会话
+    `workingDirectory` 解析单一项目根，不管理宿主工作区目录列表）、CUA 键鼠 / 暂停态 /
+    状态胶囊、MCP 导入来源（Kimi Code / ZCode / Antigravity）、输入框统计、Forge
+    diff 悬停、PDF / Office 预览、插件管理双栏、停止后排队消息恢复、后台任务列表、
+    QQ / 飞书 IM、LiveShare、Web / Linux / Windows 打包、桌面凭据文件、CodeMirror
+    文件预览、系统提示词进度播报、Creator 插件自动启用等均属宿主 UI / 运行时；
+    `0.4.0-alpha.2` 的会话全文搜索（插件不索引会话库，F2/F3 只扫当前会话流）、长会话
+    性能、引用 Markdown、插件推荐卡、上下文压缩、CUA 低像素 / 多屏缩放、Windows
+    Python SDK、工具摘要计数等均无插件面可消费点。
+  - **可转化待下轮（记入 `DESIGN-iterate-plugin.md` §11 backlog，不叠半成品）**：
+    `0.4.0-alpha.1` 的侧栏工作区操作插槽（`sidebar.workspaces.header.action`）与工作区
+    标记渲染插槽（`conversation.hero.workspace.mark`）可在侧栏 / 首页工作区条目上展示
+    iterate 门禁摘要或快速入口；辅助模型路由可让迭代内的低风险摘要任务（如报告总结）
+    不再占用主模型。两者都需要独立的 UI / 配置设计，与既有 backlog（代码评审扩展
+    接口、侧栏行尾内容插槽、`cordis_inspect` 预检自诊断、environment 元数据 / 远端
+    Environment）一起排下轮优先。**既有 backlog 保持待评估，不删除。**
+- **兼容范围**：`dshReleases` 43 → 46（追加 `0.3.0-rc.5`、`0.4.0-alpha.1`、
+  `0.4.0-alpha.2`），三个 dsh peer 范围同步追加；全部 `@deepseek-ai/dsh-*` devDeps
+  对齐 `0.4.0-alpha.2`，`@deepseek-ai/cordis` devDep `4.2.2-alpha.4`（peer 追加
+  `~4.2.2-alpha.4`）；`engines.dsh` 下界不变（`>=0.1.1-rc.1`）。两份 README 兼容列表
+  逐字镜像并更新 HTML 报告 / 直接协议 / 上游采纳记录。
+- **已知开发期依赖审计项（非发布运行时暴露）**：`npm audit` 报 2 个 high，均来自
+  devDependency `jsdom@26.1.0` 传递依赖 `parse5 <8.1.1`（客户端渲染测试用）。修复需
+  `jsdom@31.3.0`（要求 Node `^22.22.2 || ^24.15.0 || >=26`，而本包 `engines.node`
+  为 `>=20`）且 `parse5@8` 为纯 ESM——不升级大版本，保留现状并在本节记录；此前
+  dependabot 告警 #4 已自动 dismissed，运行时依赖 `js-yaml` / `iterate-kernel` 无告警。
+
+### Added
+
+- `src/report-render.ts`：`renderRunReportHtml`、`HTML_REPORT_CSS`、`escHtml` /
+  `severityClass`、HTML 标签（中英）与 `REPORT_FORMATS` / `runReportFilename` 的
+  `html` 分支。
+- `src/tools/report.ts`：`format:"html"` 枚举 / 执行分支 / `.iterate/report.html`
+  持久化路径与文档。
+- `src/client/index.ts` + `src/client/i18n.ts`：观测台导出栏「导出 HTML 报告」按钮、
+  `downloadTextFile` MIME 参数、HTML / Markdown 导出 MIME、10 个英文文案键。
+- `src/skill-prompt.ts`：Orchestration tool selection + Direct Subagent Orchestration
+  Protocol（约 200 行协议正文）与 legacy 标注。
+- 测试：`test/skill-prompt.test.ts` +7（直接协议路由 / 工具名 / 职责划分 / 并行与
+  并发上限 / 路由验证 / JSON 契约 / fail-closed 保证 / 仍保留恰好 2 段 legacy 脚本）；
+  `test/report.test.ts` +8（`REPORT_FORMATS`、HTML 自包含 / 无脚本 / 无外链 / 指标 /
+  收敛条 / 门禁 / 发现 / 修复 / 验证 / 防御 / 经验、en/zh、空态、敌意数据转义、严重度
+  白名单、工具 html 渲染 / 写入 `.iterate/report.html` / 空项目降级）；
+  `test/client-render.test.ts` +2（观测台导出栏 HTML 按钮与复制回退、HTML/Markdown 下载 MIME
+  与文件名）。
+
+### Compatibility
+
+- 无破坏性变更：`iterate_report` 既有 `markdown` / `sarif` / `json` / `fence` 输出
+  不变，导出栏既有导出按钮行为不变（Markdown 下载 MIME 由 JSON 默认值改为
+  `text/markdown;charset=utf-8`，更准确）；`workflow` 工具存在时经典脚本行为不变。
+- dsh 基线 `0.3.0-rc.4 → 0.4.0-alpha.2`，46 个声明兼容版本。
+- `dsh 0.4+` 不再有 `workflow` 工具：插件通过直接子智能体协议保持工作流等价能力
+  （非降级占位）。
+
+### Tests
+
+- 全量 `npm test`：1660 pass / 0 fail（358 suites；新增 17 个用例 + 4 个套件）；
+  `npm run typecheck` 通过。
+
 ## [3.25.0] - 2026-12-24
 
 经验匹配（当前发现 × 经验库）+ F9 匹配结果面板 + dsh `0.3.0-rc.4` 兼容迁移（43 个兼容
