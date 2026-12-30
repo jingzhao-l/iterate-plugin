@@ -5,6 +5,87 @@ All notable changes to iterate-plugin will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.27.0] - 2026-12-30
+
+工具调用行内结论徽章（dsh 0.4.1-alpha.1 `tool.call.annotation` 槽位转化）+
+dsh `0.4.0-alpha.3` / `0.4.0-rc.1` / `0.4.0-rc.2` / `0.4.1-alpha.1` 兼容迁移
+（50 个兼容版本）。此前 iterate 的审查/门禁/验证/修复结果只存在于展开的工具卡片或
+F1–F12 观测台里，聊天中扫一眼调用行看不出这一跑是绿是红、门禁几分、验证为何失败；
+dsh 0.4.1-alpha.1 新增 `tool.call.annotation` 附属槽位恰好把「一行结论」放回调用行。
+本轮将插件的真实会话结果压缩成中英双语徽章。按语义化版本是一次 minor（纯增量新交互
+面 + 兼容扩展）。
+
+- **`tool.call.annotation` 行内结论徽章**：
+  - `lib/parse.js` 新增纯函数 `findToolCallResultById(session, callId)`——按
+    `callId` / `call_id` / `toolCallId` / `tool_call_id` / `id` 在
+    `session.toolCalls[]`（最新优先）、tool-result 消息、assistant `tool_calls[]`
+    内联结果以及有界深度扫描（事件/日志嵌套）中定位真实结果，兼容 JSON 字符串与
+    content-block 包装，对代理/敌意对象逐属性安全读取，不抛错。
+  - `deriveToolCallAnnotation(toolName, rawResult)` 将结果归约为描述符：
+    `review`（严重/高/中/低计数、总数、收敛、轮次；`review-plan`）、`gate`
+    （状态/得分/失败检查数/总检查数/验证通过率/失败原因；`gate-clear`）、
+    `validate`（是否允许、退出码、超时/取消/截断、命令、耗时、拒绝原因）、
+    `preflight`（就绪/阻断/警告/检查项数）、`fix`（文件/新增/删除/diff 摘要/
+    警告）、`rollback`（文件）、`triage`（apply/remove/clear/list 计数）、
+    `error`（失败工具 + 错误信息）。未知工具、散文文本、空/敌意载荷返回 `null`，
+    对应调用行不渲染任何东西。
+  - `src/client/session-cache.ts` 新增单调 `version`、`readSessionVersion()` 与
+    `readCachedSessions()`（当前会话优先、按身份去重），仅在缓存真实变化时递增，
+    并在 `noteSession` / `primeSession` / `resetSessionCache` 维护，避免
+    `useSyncExternalStore` 快照失稳。
+  - `src/client/index.ts` 注册 `iterate-tool-annotation`（`tool.call.annotation`，
+    order 40）：组件用 `useSyncExternalStore` 订阅会话缓存版本，按宿主传入的
+    `{callId, toolName}` 推导并格式化徽章；`.iterate-tool-annotation` 单行 18px、
+    最大宽 260px（≤480px 时 160px）、`ok`/`warn`/`bad`/`info` 语义色、`title` 与
+    `aria-label` 提供完整详情；宿主早于该槽位时 inject 为 no-op，调用行保持原样。
+  - i18n：`src/client/i18n.ts` 新增 35 个英文键（中文为键），中英双语占位符对齐；
+    `test/client-i18n.test.ts` 契约通过。
+- **dsh 兼容迁移**：`dshReleases` 46 → 50（追加 `0.4.0-alpha.3`、`0.4.0-rc.1`、
+  `0.4.0-rc.2`、`0.4.1-alpha.1`）；四个 dsh peer（`dsh-session`、`dsh-session-store`、
+  `dsh-tools`、`dsh-util-values`）范围追加四版本，`@deepseek-ai/cordis` peer 追加
+  `~4.3.0 || ~4.3.1-alpha.1`；全部 `@deepseek-ai/dsh-*` devDeps 对齐
+  `0.4.1-alpha.1`，`@deepseek-ai/cordis` 对齐 `4.3.1-alpha.1`；两份 README 同步。
+- **dsh 新能力逐版本判定（release notes 全文核验）**：
+  - **`0.4.0-alpha.3`**：【不可转化】长会话输入/加载/切换侧栏流畅度（宿主 UI）、
+    上下文压缩摘要沿用推理档位修复（宿主请求）；【breaking 需核验】自定义消息来源
+    `MessageSourceMap` 合并声明目标改为 `@deepseek-ai/dsh-llm/types` → grep 无引用，
+    不受影响。
+  - **`0.4.0-rc.1`**：【可转化·本轮未转化→backlog】侧栏工作区操作与标记渲染插槽
+    （`sidebar.workspaces.header.action`、`conversation.hero.workspace.mark`，及后续
+    会话行动作/前后缀槽位）；【不可转化】会话全文搜索（插件不索引会话库）、辅助模型
+    配置（宿主标题/翻译/时间线/自动审查任务）、多目录工作区（插件按会话单一项目根）、
+    长会话流畅度、停止后队列恢复、后台任务列表、聊天引用、智能体团队开关继承、CUA、
+    插件管理双栏、MCP 导入来源、推荐卡、输入框统计、Forge 大 diff 悬停、PDF/Office
+    预览、全部 bugfix 与桌面/IM/LiveShare/埋点变更；【breaking 需核验】Cordis 服务键
+    `.`→`:`（`ctx.get` 全为单段名，不受影响）、`ctx.on`/`ctx.once` 仅接受
+    EventOptions 对象（插件仅传监听器，不传选项）、`Fiber.signal`/`task()`、
+    `workflow`/Ralph 移除与子智能体结构化输出移除（v3.26 已迁移为直接子智能体协议，
+    运行时不调用）、`agents.create` / `AgentLoop.create`、`AgentFactory.start`、
+    `agentCarrier` / `parentAgentOptionsForDelegation`、`agent/request-finish`、
+    Session fork 统一、`SessionPersistence.capabilities`/`reserveDeletion`、
+    `workspace/session-stop`、`dsh-agent-tool-presentation`、`run_code` 沙箱继承、
+    PTC `scoped-repl`/`tools:sdk`、TS 7.1、Forge 拆六子服务 —— 逐项 grep 均未使用或
+    已迁移。
+  - **`0.4.0-rc.2`**：【不可转化】`write`/`apply_patch` 新建文件 0644 权限（宿主工具）、
+    已结束/停止轮次分叉按钮修复（宿主 UI）；无插件面新能力与破坏。
+  - **`0.4.1-alpha.1`**：【可转化·已转化】`tool.call.annotation` 工具调用界面附属槽位
+    → 上述行内结论徽章；【不可转化】自动权限审查模式升级、五种会话模式简化为智能体
+    模式、Markdown 排版、失败提示本地化、子智能体按提供方选模型、Computer Use 按预设
+    开关、侧栏纯文本 CodeMirror 预览、全部宿主 bugfix；【breaking 需核验】Cordis
+    `ctx.use()` 取代 `ctx.plugin()`、生命周期 `id`/`isLive`/`isReady`/`isDisposed`、
+    `FiberError` 取代 `CordisError`、`ctx.serial()`/`ctx.bail()` 终止规则、
+    `fiber.signal`、`deepseekAccount` 拆分、`ctx.agentPresets.select` 取代
+    `recompose`、Bash/PowerShell 共用 `dsh-shell-local`、`writeText`/`writeBytes`
+    显式 `FsWriteOptions`、SSH 协议 4、pi-ai/OAR 1.12.0 —— 逐项 grep 均未使用；
+    实验性插件分组新增会话搜索插件属宿主功能。
+- **未转化可转化项（§11 backlog）**：侧栏工作区动作/标记与会话行槽位需要按会话 id 的
+  数据管线与独立交互设计，本轮不堆叠半成品面板。
+- **测试**：`test/parse.test.ts` 新增注解定位/推导/会话聚合/敌意输入 12 例；
+  `test/client-render.test.ts` 槽位计数 9 → 10（8 个槽位）、新增 zh/en 徽章渲染、
+  缓存订阅更新、全部工具族 tone 与空渲染/敌意 props 4 例；
+  `test/session-cache.test.ts` 新增版本快照/订阅静默/缓存快照 4 例。全量 1683 tests /
+  362 suites 通过，typecheck 通过，`dist/` 与 `lib/client.js` 重建。
+
 ## [3.26.0] - 2026-12-26
 
 HTML 运行报告导出（`iterate_report format:"html"` + 观测台导出栏「导出 HTML 报告」）+

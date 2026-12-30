@@ -61,6 +61,14 @@ function evictOldestKeyed(): void {
 
 const listeners = new Set<() => void>()
 
+/**
+ * Monotonic store version. `useSyncExternalStore` requires a getSnapshot that
+ * returns a cached value — returning a fresh array every call would loop
+ * forever. Components that need the whole cache (v3.27 tool-call annotations)
+ * subscribe to this number and read `readCachedSessions()` during render.
+ */
+let version = 0
+
 /** Extract a session identity from an opaque host-shaped session object. */
 function sessionIdOf(session: CachedSession): string | null {
   if (!session || typeof session !== 'object') return null
@@ -84,12 +92,22 @@ function sessionIdOf(session: CachedSession): string | null {
  */
 export function noteSession(session: CachedSession): void {
   const id = sessionIdOf(session)
-  if (id !== null) {
+  let changed = false
+  if (id !== null && !Object.is(byId.get(id), session)) {
     byId.set(id, session)
+    const before = byId.size
     evictOldestKeyed()
+    changed = true
+    // An eviction is an observable cache change even when the new entry is
+    // the same object as `current`.
+    if (byId.size < before) changed = true
   }
-  if (Object.is(session, current)) return
-  current = session
+  if (!Object.is(session, current)) {
+    current = session
+    changed = true
+  }
+  if (!changed) return
+  version += 1
   for (const listener of [...listeners]) listener()
 }
 
@@ -102,9 +120,10 @@ export function noteSession(session: CachedSession): void {
  */
 export function primeSession(session: CachedSession): void {
   const id = sessionIdOf(session)
-  if (id !== null) {
+  if (id !== null && !Object.is(byId.get(id), session)) {
     byId.set(id, session)
     evictOldestKeyed()
+    version += 1
   }
 }
 
@@ -117,6 +136,33 @@ export function primeSession(session: CachedSession): void {
 export function resetSessionCache(): void {
   byId.clear()
   current = null
+  version += 1
+}
+
+/** Current store version (stable snapshot for `useSyncExternalStore`). */
+export function readSessionVersion(): number {
+  return version
+}
+
+/**
+ * Every cached session snapshot, newest/current first, de-duplicated by
+ * identity. Used by components identified only by a record id (v3.27
+ * `tool.call.annotation`) that must find the session holding that record.
+ */
+export function readCachedSessions(): CachedSession[] {
+  const out: CachedSession[] = []
+  const seen = new Set<CachedSession>()
+  if (current !== null) {
+    out.push(current)
+    seen.add(current)
+  }
+  for (const s of byId.values()) {
+    if (!seen.has(s)) {
+      seen.add(s)
+      out.push(s)
+    }
+  }
+  return out
 }
 
 /** Last published session (or `null` before any session slot has rendered). */

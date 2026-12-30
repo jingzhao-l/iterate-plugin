@@ -11,8 +11,11 @@ import {
   MAX_KEYED_SESSIONS,
   noteSession,
   primeSession,
+  readCachedSessions,
   readSessionById,
+  readSessionVersion,
   resetSessionCache,
+  subscribeSession,
 } from '../src/client/session-cache.ts'
 
 describe('session cache (keyed by id)', () => {
@@ -66,5 +69,70 @@ describe('session cache (keyed by id)', () => {
     resetSessionCache()
     assert.equal(readSessionById('ses_a'), null)
     assert.equal(readSessionById('ses_b'), null)
+  })
+
+  it('bumps the version only when the cache actually changes', () => {
+    const v0 = readSessionVersion()
+    const a = { sessionId: 'ses_a' }
+    noteSession(a)
+    const v1 = readSessionVersion()
+    assert.ok(v1 > v0, 'noteSession new current bumps version')
+    noteSession(a)
+    assert.equal(readSessionVersion(), v1, 'same object is a no-op')
+    primeSession(a)
+    assert.equal(readSessionVersion(), v1, 'priming the same object is a no-op')
+    primeSession({ sessionId: 'ses_b' })
+    const v2 = readSessionVersion()
+    assert.ok(v2 > v1, 'priming a new keyed session bumps version')
+    resetSessionCache()
+    assert.ok(readSessionVersion() > v2, 'reset bumps version')
+  })
+
+  it('notifies subscribers on noteSession but not on primeSession', () => {
+    let calls = 0
+    const off = subscribeSession(() => {
+      calls += 1
+    })
+    try {
+      primeSession({ sessionId: 'ses_p' })
+      assert.equal(calls, 0, 'primeSession stays silent for same-pass selectors')
+      const s = { sessionId: 'ses_n' }
+      noteSession(s)
+      assert.equal(calls, 1)
+      noteSession(s)
+      assert.equal(calls, 1, 'unchanged session does not notify')
+    } finally {
+      off()
+    }
+  })
+
+  it('readCachedSessions returns current first, de-duplicated, then keyed snapshots', () => {
+    const a = { sessionId: 'ses_a' }
+    const b = { sessionId: 'ses_b' }
+    const c = { sessionId: 'ses_c' }
+    primeSession(a)
+    primeSession(b)
+    noteSession(c)
+    const out = readCachedSessions()
+    assert.equal(out[0], c, 'current session comes first')
+    assert.ok(out.includes(a))
+    assert.ok(out.includes(b))
+    assert.equal(new Set(out).size, out.length, 'no duplicate identities')
+    assert.equal(out.length, 3)
+    resetSessionCache()
+    assert.deepEqual(readCachedSessions(), [])
+  })
+
+  it('readCachedSessions includes unkeyed current sessions and evicts overflow', () => {
+    const anon = { toolCalls: [] }
+    noteSession(anon)
+    assert.deepEqual(readCachedSessions(), [anon])
+    resetSessionCache()
+    for (let i = 0; i <= MAX_KEYED_SESSIONS; i += 1) {
+      primeSession({ sessionId: `ses_${i}` })
+    }
+    const out = readCachedSessions()
+    assert.equal(out.length, MAX_KEYED_SESSIONS, 'bounded by the keyed cap')
+    assert.equal(out.some((s) => (s as { sessionId?: string }).sessionId === 'ses_0'), false)
   })
 })

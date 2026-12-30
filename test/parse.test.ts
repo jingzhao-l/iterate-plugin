@@ -132,6 +132,11 @@ import {
   buildTrendRecordInstruction,
   buildTrendClearInstruction,
   buildTrendRemoveInstruction,
+  // v3.27 — inline tool-call annotations
+  findToolCallResultById,
+  deriveToolCallAnnotation,
+  toolCallAnnotationFromSession,
+  toolCallAnnotationFromSessions,
 } from '../lib/parse.js'
 
 // ─── Fixtures ────────────────────────────────────────────────────────────────
@@ -3351,5 +3356,339 @@ describe('cross-session trend detection (F12, v3.23)', () => {
     assert.ok(trend, 'iterate_trend is part of the snapshot pull')
     assert.deepEqual(trend.args, { operation: 'list', limit: 20 })
     assert.match(buildDiskSnapshotInstruction(), /iterate_trend/)
+  })
+})
+
+// ─── Tool-call annotations (v3.27, dsh 0.4.1-alpha.1) ───────────────────────
+
+describe('findToolCallResultById', () => {
+  it('finds a call by id in toolCalls (newest match wins) and reports its tool', () => {
+    const session = {
+      toolCalls: [
+        { callId: 'c1', tool: 'iterate_review', result: { old: true } },
+        { callId: 'c1', tool: 'iterate_review', result: { report: makeReport() } },
+        { call_id: 'c2', name: 'iterate_validate', output: { allowed: true, exitCode: 0 } },
+      ],
+    }
+    const hit = findToolCallResultById(session, 'c1')
+    assert.ok(hit)
+    assert.equal(hit.tool, 'iterate_review')
+    assert.deepEqual(hit.result, { report: makeReport() })
+    const second = findToolCallResultById(session, 'c2')
+    assert.ok(second)
+    assert.equal(second.tool, 'iterate_validate')
+    assert.deepEqual(second.result, { allowed: true, exitCode: 0 })
+    assert.equal(findToolCallResultById(session, 'missing'), null)
+  })
+
+  it('finds tool-result messages by tool_call_id / callId and unwraps JSON text', () => {
+    const session = {
+      messages: [
+        { role: 'user', content: 'hi' },
+        {
+          role: 'tool',
+          tool_call_id: 'm1',
+          tool: 'iterate_quality_gate',
+          content: JSON.stringify({ snapshot: snap('pass') }),
+        },
+        { role: 'tool', id: 'm2', content: [{ type: 'text', text: '{"ok":true}' }] },
+      ],
+    }
+    const hit = findToolCallResultById(session, 'm1')
+    assert.ok(hit)
+    assert.equal(hit.tool, 'iterate_quality_gate')
+    assert.match(String(hit.result), /"overallStatus":"pass"/)
+    const second = findToolCallResultById(session, 'm2')
+    assert.ok(second)
+    assert.deepEqual(second.result, [{ type: 'text', text: '{"ok":true}' }])
+  })
+
+  it('finds inline results on assistant tool_calls[] entries', () => {
+    const session = {
+      messages: [
+        {
+          role: 'assistant',
+          tool_calls: [
+            { id: 'a1', name: 'iterate_fix', result: { ok: true, file: 'src/a.ts', linesAdded: 2, linesRemoved: 1 } },
+            { toolCallId: 'a2', tool: 'iterate_triage', result: { operation: 'list', entries: [] } },
+          ],
+        },
+      ],
+    }
+    const hit = findToolCallResultById(session, 'a1')
+    assert.ok(hit)
+    assert.equal(hit.tool, 'iterate_fix')
+    assert.equal((hit.result as { ok: boolean }).ok, true)
+    assert.ok(findToolCallResultById(session, 'a2'))
+  })
+
+  it('falls back to a bounded deep scan for nested event logs', () => {
+    const session = {
+      events: [
+        { kind: 'tool', payload: { nodes: [{ callId: 'deep-1', toolName: 'iterate_rollback', response: { ok: true } }] } },
+      ],
+    }
+    const hit = findToolCallResultById(session, 'deep-1')
+    assert.ok(hit)
+    assert.equal(hit.tool, 'iterate_rollback')
+    assert.deepEqual(hit.result, { ok: true })
+  })
+
+  it('degrades on junk args, mismatched ids, and hostile proxies without throwing', () => {
+    assert.equal(findToolCallResultById(null, 'x'), null)
+    assert.equal(findToolCallResultById({ toolCalls: [] }, ''), null)
+    assert.equal(findToolCallResultById({ toolCalls: [] }, 42 as unknown as string), null)
+    const hostile = new Proxy({}, { get() { throw new Error('boom') }, ownKeys() { throw new Error('boom') } })
+    assert.equal(findToolCallResultById(hostile, 'x'), null)
+    assert.equal(findToolCallResultById({ toolCalls: [null, 42, 'x', { callId: 'x' }] }, 'x'), null)
+  })
+})
+
+describe('deriveToolCallAnnotation', () => {
+  it('returns null for unknown tools and non-structured payloads', () => {
+    assert.equal(deriveToolCallAnnotation('read_file', { ok: true }), null)
+    assert.equal(deriveToolCallAnnotation('', { ok: true }), null)
+    assert.equal(deriveToolCallAnnotation('iterate_review', null), null)
+    assert.equal(deriveToolCallAnnotation('iterate_review', 'plain conversational text'), null)
+    assert.equal(deriveToolCallAnnotation('iterate_review', 42), null)
+    assert.equal(deriveToolCallAnnotation('iterate_review', [{ type: 'text', text: 'not json' }]), null)
+  })
+
+  it('summarizes review reports with counts, convergence and severity-derived tone', () => {
+    const report = makeReport()
+    const ann = deriveToolCallAnnotation('iterate_review', { report })
+    assert.ok(ann)
+    assert.equal(ann.kind, 'review')
+    assert.equal(ann.total, 2)
+    assert.equal(ann.critical, 1)
+    assert.equal(ann.high, 1)
+    assert.equal(ann.tone, 'bad')
+    assert.equal(ann.converged, true)
+
+    const clean = deriveToolCallAnnotation('iterate_review', { report: { ...makeReport(), findings: [], rounds: [] } })
+    assert.ok(clean)
+    assert.equal(clean.total, 0)
+    assert.equal(clean.tone, 'ok')
+
+    const plan = deriveToolCallAnnotation('iterate_review', { operation: 'plan', plan: { reviewers: [] } })
+    assert.ok(plan)
+    assert.equal(plan.kind, 'review-plan')
+    assert.equal(plan.tone, 'info')
+
+    const failed = deriveToolCallAnnotation('iterate_review', { error: 'review blew up' })
+    assert.deepEqual(failed, { kind: 'error', tone: 'bad', tool: 'review', message: 'review blew up' })
+  })
+
+  it('unwraps JSON-string and content-block encoded review results', () => {
+    const payload = JSON.stringify({ finalReport: makeReport() })
+    const blocks = [{ type: 'text', text: payload }]
+    const ann = deriveToolCallAnnotation('iterate_review', blocks)
+    assert.ok(ann)
+    assert.equal(ann.kind, 'review')
+    assert.equal(ann.total, 2)
+  })
+
+  it('summarizes quality gate snapshots, clear results and errors', () => {
+    const fail = deriveToolCallAnnotation('iterate_quality_gate', { snapshot: snap('fail') })
+    assert.ok(fail)
+    assert.equal(fail.kind, 'gate')
+    assert.equal(fail.status, 'fail')
+    assert.equal(fail.tone, 'bad')
+    assert.equal(fail.score, 72)
+    assert.equal(fail.failedChecks, 2)
+    assert.equal(fail.totalChecks, 10)
+    assert.equal(fail.verificationPassRate, 80)
+    assert.equal(fail.failReason, 'correctness 收敛度不足')
+
+    const pass = deriveToolCallAnnotation('iterate_quality_gate', { snapshot: snap('pass') })
+    assert.ok(pass)
+    assert.equal(pass.tone, 'ok')
+    assert.equal(pass.failReason, '')
+
+    const pending = deriveToolCallAnnotation('iterate_quality_gate', { ok: true, snapshot: { ...snap('pass'), overallStatus: 'pending' } })
+    assert.ok(pending)
+    assert.equal(pending.tone, 'warn')
+
+    const cleared = deriveToolCallAnnotation('iterate_quality_gate', { operation: 'clear' })
+    assert.deepEqual(cleared, { kind: 'gate-clear', tone: 'info' })
+
+    assert.deepEqual(deriveToolCallAnnotation('iterate_quality_gate', { error: 'disk' }), {
+      kind: 'error', tone: 'bad', tool: 'gate', message: 'disk',
+    })
+    const direct = deriveToolCallAnnotation('iterate_quality_gate', snap('pass'))
+    assert.ok(direct)
+    assert.equal(direct.kind, 'gate')
+  })
+
+  it('summarizes validate outcomes (pass, fail, timeout, cancel, rejected, error)', () => {
+    const base = { allowed: true, command: 'npm test', durationMs: 1230, timedOut: false, canceled: false, truncated: false }
+    const passed = deriveToolCallAnnotation('iterate_validate', { ...base, exitCode: 0 })
+    assert.ok(passed)
+    assert.equal(passed.kind, 'validate')
+    assert.equal(passed.ok, true)
+    assert.equal(passed.tone, 'ok')
+    assert.equal(passed.exitCode, 0)
+    assert.equal(passed.durationMs, 1230)
+    assert.equal(passed.command, 'npm test')
+
+    const failed = deriveToolCallAnnotation('iterate_validate', { ...base, exitCode: 2 })
+    assert.ok(failed)
+    assert.equal(failed.ok, false)
+    assert.equal(failed.tone, 'bad')
+
+    const timedOut = deriveToolCallAnnotation('iterate_validate', { ...base, exitCode: 0, timedOut: true })
+    assert.ok(timedOut)
+    assert.equal(timedOut.ok, false)
+    assert.equal(timedOut.timedOut, true)
+
+    const canceled = deriveToolCallAnnotation('iterate_validate', { ...base, exitCode: 0, canceled: true })
+    assert.ok(canceled)
+    assert.equal(canceled.ok, false)
+    assert.equal(canceled.canceled, true)
+
+    const rejected = deriveToolCallAnnotation('iterate_validate', { allowed: false, rejectReason: 'not configured', command: 'rm -rf /' })
+    assert.ok(rejected)
+    assert.equal(rejected.allowed, false)
+    assert.equal(rejected.ok, false)
+    assert.equal(rejected.tone, 'bad')
+    assert.equal(rejected.reason, 'not configured')
+
+    assert.deepEqual(deriveToolCallAnnotation('iterate_validate', { error: 'spawn failed' }), {
+      kind: 'error', tone: 'bad', tool: 'validate', message: 'spawn failed',
+    })
+    assert.equal(deriveToolCallAnnotation('iterate_validate', { allowed: true, exitCode: 'nope' }), null)
+  })
+
+  it('summarizes preflight reports and errors', () => {
+    const report = {
+      ok: true,
+      ready: false,
+      blocking: 2,
+      warnings: 3,
+      checks: [{ id: 'config', status: 'fail', detail: {} }, { id: 'deps', status: 'warn', detail: {} }],
+    }
+    const blocked = deriveToolCallAnnotation('iterate_preflight', report)
+    assert.ok(blocked)
+    assert.equal(blocked.kind, 'preflight')
+    assert.equal(blocked.ready, false)
+    assert.equal(blocked.blocking, 2)
+    assert.equal(blocked.warnings, 3)
+    assert.equal(blocked.checks, 2)
+    assert.equal(blocked.tone, 'bad')
+
+    const ready = deriveToolCallAnnotation('iterate_preflight', { ...report, ready: true, blocking: 0 })
+    assert.ok(ready)
+    assert.equal(ready.tone, 'ok')
+    assert.equal(ready.blocking, 0)
+
+    assert.deepEqual(deriveToolCallAnnotation('iterate_preflight', { error: 'missing config' }), {
+      kind: 'error', tone: 'bad', tool: 'preflight', message: 'missing config',
+    })
+    assert.equal(deriveToolCallAnnotation('iterate_preflight', { ok: true }), null)
+  })
+
+  it('summarizes fix, rollback and triage operations plus their failures', () => {
+    const fixed = deriveToolCallAnnotation('iterate_fix', {
+      ok: true, file: 'src/a.ts', linesAdded: 4, linesRemoved: 2, diffSummary: 'guard added', warning: 'decision log not written',
+    })
+    assert.ok(fixed)
+    assert.equal(fixed.kind, 'fix')
+    assert.equal(fixed.tone, 'ok')
+    assert.equal(fixed.file, 'src/a.ts')
+    assert.equal(fixed.added, 4)
+    assert.equal(fixed.removed, 2)
+    assert.equal(fixed.diffSummary, 'guard added')
+    assert.equal(fixed.warning, 'decision log not written')
+
+    assert.deepEqual(deriveToolCallAnnotation('iterate_fix', { ok: false, error: 'stale context' }), {
+      kind: 'error', tone: 'bad', tool: 'fix', message: 'stale context',
+    })
+    assert.deepEqual(deriveToolCallAnnotation('iterate_fix', { ok: false }), {
+      kind: 'error', tone: 'bad', tool: 'fix', message: '',
+    })
+
+    const rolled = deriveToolCallAnnotation('iterate_rollback', { ok: true, record: { finding: { file: 'src/a.ts' } } })
+    assert.ok(rolled)
+    assert.equal(rolled.kind, 'rollback')
+    assert.equal(rolled.tone, 'warn')
+    assert.equal(rolled.file, 'src/a.ts')
+    const rolledTop = deriveToolCallAnnotation('iterate_rollback', { ok: true, record: { file: 'src/b.ts' } })
+    assert.ok(rolledTop)
+    assert.equal(rolledTop.file, 'src/b.ts')
+    assert.deepEqual(deriveToolCallAnnotation('iterate_rollback', { ok: false, error: 'no backup' }), {
+      kind: 'error', tone: 'bad', tool: 'rollback', message: 'no backup',
+    })
+
+    assert.deepEqual(deriveToolCallAnnotation('iterate_triage', { operation: 'apply', added: 3 }), {
+      kind: 'triage', tone: 'ok', op: 'apply', count: 3,
+    })
+    assert.deepEqual(deriveToolCallAnnotation('iterate_triage', { operation: 'remove', removed: 1 }), {
+      kind: 'triage', tone: 'info', op: 'remove', count: 1,
+    })
+    assert.deepEqual(deriveToolCallAnnotation('iterate_triage', { operation: 'clear', cleared: 4 }), {
+      kind: 'triage', tone: 'info', op: 'clear', count: 4,
+    })
+    assert.deepEqual(deriveToolCallAnnotation('iterate_triage', { operation: 'clear', count: 4 }), {
+      kind: 'triage', tone: 'info', op: 'clear', count: 4,
+    })
+    assert.deepEqual(deriveToolCallAnnotation('iterate_triage', { operation: 'list', entries: [{}, {}] }), {
+      kind: 'triage', tone: 'info', op: 'list', count: 2,
+    })
+    assert.deepEqual(deriveToolCallAnnotation('iterate_triage', { operation: 'list', count: 5 }), {
+      kind: 'triage', tone: 'info', op: 'list', count: 5,
+    })
+    assert.deepEqual(deriveToolCallAnnotation('iterate_triage', { error: 'denied' }), {
+      kind: 'error', tone: 'bad', tool: 'triage', message: 'denied',
+    })
+    assert.equal(deriveToolCallAnnotation('iterate_triage', { operation: 'other' }), null)
+  })
+
+  it('never throws on hostile/proxied result payloads', () => {
+    const hostile = new Proxy({}, { get() { throw new Error('boom') }, ownKeys() { throw new Error('boom') } })
+    assert.equal(deriveToolCallAnnotation('iterate_review', hostile), null)
+    assert.equal(deriveToolCallAnnotation('iterate_quality_gate', hostile), null)
+    assert.equal(deriveToolCallAnnotation('iterate_validate', hostile), null)
+    assert.equal(deriveToolCallAnnotation('iterate_preflight', hostile), null)
+    assert.equal(deriveToolCallAnnotation('iterate_fix', hostile), null)
+    assert.equal(deriveToolCallAnnotation('iterate_rollback', hostile), null)
+    assert.equal(deriveToolCallAnnotation('iterate_triage', hostile), null)
+  })
+})
+
+describe('toolCallAnnotationFromSession / FromSessions', () => {
+  const sessionWith = (id: string, tool: string, result: unknown, sessionId = 'ses_a') => ({
+    id: sessionId,
+    toolCalls: [{ callId: id, tool, result }],
+  })
+
+  it('joins the result by call id and falls back to the recorded tool name', () => {
+    const session = sessionWith('call-1', 'iterate_validate', { allowed: true, exitCode: 0, durationMs: 5 })
+    const ann = toolCallAnnotationFromSession(session, 'call-1')
+    assert.ok(ann)
+    assert.equal(ann.kind, 'validate')
+    assert.equal(ann.ok, true)
+    assert.equal(toolCallAnnotationFromSession(session, 'other'), null)
+    assert.equal(toolCallAnnotationFromSession(null, 'call-1'), null)
+
+    // An explicit wire tool name wins over the recorded one (host owns it).
+    const overridden = toolCallAnnotationFromSession(session, 'call-1', 'iterate_triage')
+    assert.equal(overridden, null, 'not a triage payload → honest null instead of a guessed verdict')
+  })
+
+  it('searches cached sessions in order and returns the first match', () => {
+    const s1 = sessionWith('x', 'iterate_triage', { operation: 'list', entries: [{}] }, 'ses_1')
+    const s2 = sessionWith('x', 'iterate_preflight', { ok: true, ready: true, blocking: 0, warnings: 1, checks: [] }, 'ses_2')
+    const fromSecond = toolCallAnnotationFromSessions([s1, s2], 'missing')
+    assert.equal(fromSecond, null)
+    const ann = toolCallAnnotationFromSessions([{ id: 'empty' }, sessionWith('call-9', 'iterate_fix', { ok: true, linesAdded: 1 })], 'call-9')
+    assert.ok(ann)
+    assert.equal(ann.kind, 'fix')
+    // first session wins when the same id exists in more than one snapshot
+    const both = [sessionWith('dup', 'iterate_triage', { operation: 'apply', added: 1 }, 'ses_1'), sessionWith('dup', 'iterate_fix', { ok: true }, 'ses_2')]
+    const first = toolCallAnnotationFromSessions(both, 'dup')
+    assert.ok(first)
+    assert.equal(first.kind, 'triage')
+    assert.equal(toolCallAnnotationFromSessions(null, 'dup'), null)
+    assert.equal(toolCallAnnotationFromSessions([null, 42], 'dup'), null)
   })
 })

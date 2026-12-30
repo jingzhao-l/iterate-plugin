@@ -22,7 +22,7 @@ import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { describe, it, before, beforeEach, afterEach } from 'node:test'
 import { setLang } from '../src/client/i18n.ts'
-import { noteSession } from '../src/client/session-cache.ts'
+import { noteSession, resetSessionCache } from '../src/client/session-cache.ts'
 
 // ─── Shell emulation ─────────────────────────────────────────────────────────
 
@@ -266,11 +266,11 @@ describe('client bootstrap', () => {
     assert.deepEqual(client.inject, ['slots', 'theme'])
   })
 
-  it('registers all nine render entries across seven slots', () => {
+  it('registers all ten render entries across eight slots', () => {
     const slots = boot()
     assert.deepEqual(
       [...slots.keys()].sort(),
-      ['iterate-composer-hint', 'iterate-dashboard', 'iterate-observatory', 'iterate-plugin/fence/iterate-report', 'iterate-progress', 'iterate-run-indicator', 'iterate-settings', 'iterate-turn-tail', 'iterate-user-actions'],
+      ['iterate-composer-hint', 'iterate-dashboard', 'iterate-observatory', 'iterate-plugin/fence/iterate-report', 'iterate-progress', 'iterate-run-indicator', 'iterate-settings', 'iterate-tool-annotation', 'iterate-turn-tail', 'iterate-user-actions'],
     )
   })
 
@@ -1444,6 +1444,130 @@ describe('ObservatoryPanel report exports (v3.26)', () => {
         if (origAnchorClick) proto.click = origAnchorClick
         else delete proto.click
       }
+    }
+  })
+})
+
+// ─── Tool-call annotations (v3.27, dsh 0.4.1-alpha.1) ───────────────────────
+
+describe('ToolCallAnnotation slot (v3.27)', () => {
+  beforeEach(() => {
+    resetSessionCache()
+  })
+  afterEach(() => {
+    resetSessionCache()
+    setLang('zh', false)
+  })
+
+  const gateSnapshot = (status: string) => ({
+    overallStatus: status,
+    overallScore: 72,
+    verificationPassRate: 80,
+    totalChecks: 10,
+    passedChecks: 8,
+    failedChecks: 2,
+    failReason: 'correctness 收敛度不足',
+    dimensions: [],
+  })
+
+  it('derives a localized review badge from the real cached session and updates when the session publishes', () => {
+    const slots = boot()
+    const box = mountSlot(slots, 'iterate-tool-annotation', { callId: 'call-1', toolName: 'iterate_review' })
+    assert.equal(box.textContent ?? '', '', 'no cached session yet → renders nothing')
+
+    React.act(() => {
+      noteSession({ toolCalls: [{ callId: 'call-1', tool: 'iterate_review', result: { report: reportFixture() } }] })
+    })
+    const badge = box.querySelector('[data-iterate="tool-annotation"]') as Rendered | null
+    assert.ok(badge, 'badge rendered after the session was published')
+    assert.equal(badge.textContent, '审查 · 2 发现 · 高危 1')
+    assert.equal(badge.getAttribute('data-annotation-kind'), 'review')
+    assert.equal(badge.getAttribute('data-tone'), 'bad')
+    assert.equal(badge.getAttribute('title'), '审查报告：2 项发现（严重 0 · 高 1 · 中 0 · 低 1）')
+    assert.equal(badge.getAttribute('aria-label'), '审查报告：2 项发现（严重 0 · 高 1 · 中 0 · 低 1）')
+  })
+
+  it('renders verdict copy for each iterate tool family with the right tone', () => {
+    const slots = boot()
+    const session = {
+      toolCalls: [
+        { callId: 'v-ok', tool: 'iterate_validate', result: { allowed: true, command: 'npm test', exitCode: 0, durationMs: 1230, timedOut: false, canceled: false, truncated: false } },
+        { callId: 'v-reject', tool: 'iterate_validate', result: { allowed: false, rejectReason: 'not configured' } },
+        { callId: 'g-fail', tool: 'iterate_quality_gate', result: { snapshot: gateSnapshot('fail') } },
+        { callId: 'g-clear', tool: 'iterate_quality_gate', result: { operation: 'clear' } },
+        { callId: 'p-ready', tool: 'iterate_preflight', result: { ok: true, ready: true, blocking: 0, warnings: 1, checks: [{ id: 'config', status: 'pass', detail: {} }] } },
+        { callId: 'p-block', tool: 'iterate_preflight', result: { ok: true, ready: false, blocking: 2, warnings: 3, checks: [] } },
+        { callId: 'f-fix', tool: 'iterate_fix', result: { ok: true, file: 'src/a.ts', linesAdded: 4, linesRemoved: 2, diffSummary: 'guard added', warning: 'log not written' } },
+        { callId: 'f-roll', tool: 'iterate_rollback', result: { ok: true, record: { finding: { file: 'src/a.ts' } } } },
+        { callId: 't-apply', tool: 'iterate_triage', result: { operation: 'apply', added: 3 } },
+        { callId: 't-list', tool: 'iterate_triage', result: { operation: 'list', entries: [{}, {}] } },
+        { callId: 'e-fix', tool: 'iterate_fix', result: { ok: false, error: 'stale context' } },
+      ],
+    }
+    React.act(() => {
+      noteSession(session)
+    })
+
+    const expectBadge = (callId: string, toolName: string, text: string, tone: string, title?: string) => {
+      const box = mountSlot(slots, 'iterate-tool-annotation', { callId, toolName })
+      const badge = box.querySelector('[data-iterate="tool-annotation"]') as Rendered | null
+      assert.ok(badge, `${callId} renders a badge`)
+      assert.equal(badge.textContent, text)
+      assert.equal(badge.getAttribute('data-tone'), tone)
+      if (title !== undefined) assert.equal(badge.getAttribute('title'), title)
+    }
+
+    expectBadge('v-ok', 'iterate_validate', '验证通过 · exit 0', 'ok', '验证 npm test：exit 0，耗时 1230 ms')
+    expectBadge('v-reject', 'iterate_validate', '验证命令被拒', 'bad', '验证命令被拒：not configured')
+    expectBadge('g-fail', 'iterate_quality_gate', '门禁 FAIL · 72', 'bad', '质量门禁 FAIL · 得分 72 · 失败检查 2 项')
+    expectBadge('g-clear', 'iterate_quality_gate', '门禁已清除', 'info')
+    expectBadge('p-ready', 'iterate_preflight', '预检就绪 · 警告 1', 'ok', '开跑预检：阻断 0 项，警告 1 项')
+    expectBadge('p-block', 'iterate_preflight', '预检 · 2 项阻断', 'bad', '开跑预检：阻断 2 项，警告 3 项')
+    expectBadge('f-fix', 'iterate_fix', '已修复 src/a.ts（+4/-2）', 'ok', '已修复 src/a.ts（+4/-2） · guard added · log not written')
+    expectBadge('f-roll', 'iterate_rollback', '已回滚 src/a.ts', 'warn')
+    expectBadge('t-apply', 'iterate_triage', '分诊已写入 · +3', 'ok')
+    expectBadge('t-list', 'iterate_triage', '分诊清单 · 2 条', 'info')
+    expectBadge('e-fix', 'iterate_fix', '修复失败', 'bad', '修复失败: stale context')
+  })
+
+  it('switches language through the bilingual dictionary', () => {
+    const slots = boot()
+    setLang('en', false)
+    React.act(() => {
+      noteSession({
+        toolCalls: [{ callId: 'g-en', tool: 'iterate_quality_gate', result: { snapshot: gateSnapshot('fail') } }],
+      })
+    })
+    const box = mountSlot(slots, 'iterate-tool-annotation', { callId: 'g-en', toolName: 'iterate_quality_gate' })
+    const badge = box.querySelector('[data-iterate="tool-annotation"]') as Rendered | null
+    assert.ok(badge)
+    assert.equal(badge.textContent, 'Gate FAIL · 72')
+    assert.equal(badge.getAttribute('title'), 'Quality gate FAIL · score 72 · 2 failed checks')
+  })
+
+  it('renders nothing (never crashes) for missing ids, unknown tools, prose or hostile props', () => {
+    const slots = boot()
+    React.act(() => {
+      noteSession({
+        toolCalls: [
+          { callId: 'plain', tool: 'iterate_review', result: 'just prose' },
+          { callId: 'unknown', tool: 'iterate_review', result: { ok: true } },
+          { callId: 'other', tool: 'read_file', result: { content: 'x' } },
+        ],
+      })
+    })
+    for (const props of [
+      {},
+      { callId: 'nope', toolName: 'iterate_review' },
+      { callId: 42, toolName: 'iterate_review' },
+      { callId: 'plain', toolName: 'iterate_review' },
+      { callId: 'unknown', toolName: 'iterate_review' },
+      { callId: 'other', toolName: 'read_file' },
+      { callId: 'other', toolName: '' },
+      null,
+    ]) {
+      const box = mountSlot(slots, 'iterate-tool-annotation', props as Record<string, unknown>)
+      assert.equal(box.textContent ?? '', '', `no badge for ${JSON.stringify(props)}`)
     }
   })
 })

@@ -98,6 +98,7 @@ import {
   dashboardRunState, // #5: running vs onboarding empty state
   composerHintState, // v3.21: empty-composer hint state machine
   sessionRunIndicator, // v3.21: session panel-toggle run indicator
+  toolCallAnnotationFromSessions, // v3.27: inline tool-call verdict badges
   buildRoundComparison, // #13: cross-round comparison table
   buildDiskSnapshotInstruction, // #4: pull `.iterate/` artifacts into the stream
   diskEmptyStateText, // #4: "not pulled" vs "pulled and empty"
@@ -168,7 +169,7 @@ import {
 // + instruction resolution are unit-tested in user-actions.test.ts; the
 // component below renders the copy-able action buttons.
 import { USER_ACTIONS, instructionForUserAction, type UserActionId } from './user-actions.ts'
-import { noteSession, primeSession, readSession, readSessionById, subscribeSession } from './session-cache.ts'
+import { noteSession, primeSession, readCachedSessions, readSession, readSessionById, readSessionVersion, subscribeSession } from './session-cache.ts'
 // v3.14: right-click menu contributions (dsh 0.2.2-alpha.3 unified context menus).
 import {
   openObservatory,
@@ -1001,6 +1002,40 @@ const ITERATE_CSS = `
 /* §9 input floor: a coarse pointer must not trip iOS Safari's focus zoom. */
 @media (pointer: coarse) {
   .iterate-filter-search, .iterate-filter-select, .iterate-obs-input { font-size: 16px; }
+}
+
+/* v3.27 — inline verdict badge in the tool-call row accessory seat
+   (dsh 0.4.1-alpha.1 tool.call.annotation slot). One compact line, never
+   taller than the row; truncates instead of forcing the chat column wide. */
+.iterate-tool-annotation {
+  display: inline-flex; align-items: center; max-width: 260px; height: 18px;
+  padding: 0 7px; border-radius: 999px; border: 1px solid var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-secondary);
+  font-size: 11px; font-weight: 600; line-height: 16px; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; vertical-align: middle;
+}
+.iterate-tool-annotation[data-tone="ok"] {
+  color: var(--dsw-alias-state-success-primary);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 30%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-success-primary) 12%, transparent);
+}
+.iterate-tool-annotation[data-tone="warn"] {
+  color: var(--dsw-alias-state-warn-primary);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 30%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 12%, transparent);
+}
+.iterate-tool-annotation[data-tone="bad"] {
+  color: var(--dsw-alias-state-error-primary);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 30%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 12%, transparent);
+}
+.iterate-tool-annotation[data-tone="info"] {
+  color: var(--dsw-alias-brand-primary);
+  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 30%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, transparent);
+}
+@media (max-width: 480px) {
+  .iterate-tool-annotation { max-width: 160px; }
 }
 `
 
@@ -4940,6 +4975,163 @@ function SessionRunIndicator(props: SlotProps): React.ReactElement | null {
   })
 }
 
+/**
+ * v3.27 — format a pure tool-call annotation descriptor (lib/parse.js) into
+ * localized copy: `{ text, title }`. Every branch is driven by real result
+ * fields; unknown kinds return null (the component renders nothing).
+ */
+function formatToolAnnotation(ann: Record<string, unknown>): { text: string; title: string } | null {
+  const kind = typeof ann.kind === 'string' ? ann.kind : ''
+  const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
+  const str = (v: unknown): string => (typeof v === 'string' ? v : '')
+  if (kind === 'error') {
+    const tool = str(ann.tool)
+    let label = t('失败')
+    if (tool === 'review') label = t('审查失败')
+    else if (tool === 'gate') label = t('门禁失败')
+    else if (tool === 'validate') label = t('验证失败')
+    else if (tool === 'preflight') label = t('预检失败')
+    else if (tool === 'fix') label = t('修复失败')
+    else if (tool === 'rollback') label = t('回滚失败')
+    else if (tool === 'triage') label = t('分诊失败')
+    const message = str(ann.message)
+    return { text: label, title: message ? `${label}: ${message}` : label }
+  }
+  if (kind === 'review-plan') {
+    return { text: t('审查 · 计划已生成'), title: t('审查计划已生成，等待评审子智能体执行') }
+  }
+  if (kind === 'review') {
+    const total = num(ann.total)
+    const critical = num(ann.critical)
+    const high = num(ann.high)
+    const medium = num(ann.medium)
+    const low = num(ann.low)
+    const highPlus = critical + high
+    const title = tf('审查报告：{a0} 项发现（严重 {b0} · 高 {c0} · 中 {d0} · 低 {e0}）', {
+      a0: total, b0: critical, c0: high, d0: medium, e0: low,
+    })
+    let text = ''
+    if (total === 0) text = t('审查 · 无发现')
+    else if (highPlus > 0) text = tf('审查 · {a0} 发现 · 高危 {b0}', { a0: total, b0: highPlus })
+    else text = tf('审查 · {a0} 发现', { a0: total })
+    return { text, title }
+  }
+  if (kind === 'gate') {
+    const status = str(ann.status) || 'pending'
+    const statusLabel = status.toUpperCase()
+    const rawScore = num(ann.score)
+    const score = Number.isInteger(rawScore) ? String(rawScore) : rawScore.toFixed(1)
+    const failed = num(ann.failedChecks)
+    const title = tf('质量门禁 {a0} · 得分 {a1} · 失败检查 {a2} 项', { a0: statusLabel, a1: score, a2: failed })
+    return { text: tf('门禁 {a0} · {a1}', { a0: statusLabel, a1: score }), title }
+  }
+  if (kind === 'gate-clear') {
+    return { text: t('门禁已清除'), title: t('质量门禁证书已清除，下次迭代将重新计算') }
+  }
+  if (kind === 'validate') {
+    const command = str(ann.command)
+    const exitCode = num(ann.exitCode)
+    const duration = num(ann.durationMs)
+    if (ann.allowed === false) {
+      const reason = str(ann.reason)
+      return {
+        text: t('验证命令被拒'),
+        title: reason ? tf('验证命令被拒：{a0}', { a0: reason }) : t('验证命令被拒'),
+      }
+    }
+    const title = command
+      ? tf('验证 {a0}：exit {b0}，耗时 {c0} ms', { a0: command, b0: exitCode, c0: duration })
+      : tf('验证退出码 {a0}，耗时 {b0} ms', { a0: exitCode, b0: duration })
+    if (ann.ok === true) return { text: tf('验证通过 · exit {a0}', { a0: exitCode }), title }
+    if (ann.timedOut === true) return { text: t('验证超时'), title }
+    if (ann.canceled === true) return { text: t('验证已取消'), title }
+    return { text: tf('验证失败 · exit {a0}', { a0: exitCode }), title }
+  }
+  if (kind === 'preflight') {
+    const blocking = num(ann.blocking)
+    const warnings = num(ann.warnings)
+    const title = tf('开跑预检：阻断 {a0} 项，警告 {a1} 项', { a0: blocking, a1: warnings })
+    if (ann.ready === true) return { text: tf('预检就绪 · 警告 {a0}', { a0: warnings }), title }
+    return { text: tf('预检 · {a0} 项阻断', { a0: blocking }), title }
+  }
+  if (kind === 'fix') {
+    const file = str(ann.file)
+    const added = num(ann.added)
+    const removed = num(ann.removed)
+    const summary = str(ann.diffSummary)
+    const warning = str(ann.warning)
+    const text = file
+      ? tf('已修复 {a0}（+{b0}/-{c0}）', { a0: file, b0: added, c0: removed })
+      : tf('已修复（+{a0}/-{b0}）', { a0: added, b0: removed })
+    const base = summary ? `${text} · ${summary}` : text
+    return { text, title: warning ? `${base} · ${warning}` : base }
+  }
+  if (kind === 'rollback') {
+    const file = str(ann.file)
+    if (file) {
+      const text = tf('已回滚 {a0}', { a0: file })
+      return { text, title: text }
+    }
+    return { text: t('已回滚'), title: t('已回滚') }
+  }
+  if (kind === 'triage') {
+    const op = str(ann.op)
+    const count = num(ann.count)
+    if (op === 'apply') {
+      const text = tf('分诊已写入 · +{a0}', { a0: count })
+      return { text, title: text }
+    }
+    if (op === 'remove') {
+      const text = tf('分诊已移除 · -{a0}', { a0: count })
+      return { text, title: text }
+    }
+    if (op === 'clear') {
+      const text = tf('分诊已清空 · {a0} 条', { a0: count })
+      return { text, title: text }
+    }
+    if (op === 'list') {
+      const text = tf('分诊清单 · {a0} 条', { a0: count })
+      return { text, title: text }
+    }
+    return null
+  }
+  return null
+}
+
+/**
+ * v3.27 — inline verdict badge in the tool-call row accessory seat (dsh
+ * 0.4.1-alpha.1 `tool.call.annotation` list slot).
+ *
+ * The host supplies only `{ callId, toolName }`; the verdict is derived from
+ * the SAME real session snapshots the dashboard renders (session cache), so it
+ * can never disagree with the panels or invent a result. Renders nothing when
+ * the call is not cached or its result is not a recognized iterate result —
+ * the row keeps its original layout.
+ */
+function ToolCallAnnotation(props: SlotProps): React.ReactElement | null {
+  const callId = props && typeof props.callId === 'string' ? props.callId : ''
+  const toolName = props && typeof props.toolName === 'string' ? props.toolName : ''
+  // Primitive version snapshot: re-renders when a session slot publishes data.
+  React.useSyncExternalStore(subscribeSession, readSessionVersion, readSessionVersion)
+  if (!callId || !toolName) return null
+  const ann = toolCallAnnotationFromSessions(readCachedSessions(), callId, toolName)
+  if (!ann) return null
+  const formatted = formatToolAnnotation(ann as Record<string, unknown>)
+  if (!formatted) return null
+  return React.createElement(
+    'span',
+    {
+      className: 'iterate-tool-annotation',
+      'data-iterate': 'tool-annotation',
+      'data-annotation-kind': typeof ann.kind === 'string' ? ann.kind : '',
+      'data-tone': typeof ann.tone === 'string' ? ann.tone : 'info',
+      title: formatted.title,
+      'aria-label': formatted.title || formatted.text,
+    },
+    formatted.text,
+  )
+}
+
 const LangDashboard = withLang(ConvergenceDashboard)
 const LangObservatory = withLang(ObservatoryPanel)
 const LangTurnTail = withLang(TurnTailEntry)
@@ -4948,6 +5140,7 @@ const LangSettings = withLang(SettingsPanel)
 const LangComposerHint = withLang(ComposerHint)
 const LangSessionIndicator = withLang(SessionRunIndicator)
 const LangUserMessageActions = withLang(UserMessageActions)
+const LangToolCallAnnotation = withLang(ToolCallAnnotation)
 
 /**
  * v3.24 — iterate actions on the user message that starts a turn (dsh
@@ -5198,6 +5391,18 @@ export function apply(ctx: ClientContext): void {
       slotsSvc?.register(
         { name: 'conversation.chat.user-actions', id: 'iterate-user-actions', order: 30 },
         (props) => React.createElement(LangUserMessageActions, props),
+      ),
+    )
+
+    // v3.27: inline verdict badges in tool-call rows (dsh 0.4.1-alpha.1
+    // `tool.call.annotation` list slot). The render receives only callId +
+    // toolName; the verdict is derived from the same real session cache the
+    // dashboard renders. A host that predates the slot never declares it, so
+    // the inject is a no-op and the call row is unchanged — no crash.
+    slotsSvc.inject('tool.call.annotation', () =>
+      slotsSvc?.register(
+        { name: 'tool.call.annotation', id: 'iterate-tool-annotation', order: 40 },
+        (props) => React.createElement(LangToolCallAnnotation, props),
       ),
     )
 
