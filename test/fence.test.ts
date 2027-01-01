@@ -414,10 +414,15 @@ describe('report fence layer — rendering', () => {
     deps.copyText = async () => false
     const el = mount(layer(), { lang: 'iterate-report', code: JSON.stringify(sampleRunReport()), children: null })
     const buttons = el.querySelectorAll('button')
-    React.act(() => { buttons[0]!.click() })
-    // flush the promise microtask so the failure state can paint
-    await new Promise((r) => setImmediate(r))
-    React.act(() => {})
+    // Flush the rejected copy promise and React's async commit inside act via
+    // MICROtasks only. Yielding to a macrotask (setImmediate/setTimeout)
+    // under heavy parallel load can let the 1600 ms auto-reset timer fire
+    // first and flip the label back to idle before the assertion runs.
+    await React.act(async () => {
+      buttons[0]!.click()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
     assert.match(el.textContent ?? '', /复制失败/)
   })
 

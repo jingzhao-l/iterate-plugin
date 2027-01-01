@@ -352,6 +352,51 @@ describe('iterate_triage execute', () => {
       assert.equal(second.added, 0)
       assert.equal(second.skipped, 1)
       assert.equal(second.count, 1)
+      assert.equal(second.backupPath, null)
+      // No-op re-apply must not mint another timestamped backup.
+      assert.equal(readdirSync(dir).filter((f) => f.includes('.bak-')).length, 1)
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('no-op apply of duplicates leaves config bytes and backup untouched', async () => {
+    const tool = captureTool()
+    const { dir, cleanup } = tempProject(yaml.dump({ goal: 'g', personalization: { known_intentional: [entry()] } }))
+    try {
+      const configPath = join(dir, 'iterate.config.yaml')
+      const before = readFileSync(configPath, 'utf-8')
+      const result = (await tool.execute({
+        operation: 'apply',
+        path: dir,
+        entries: [entry()],
+      })) as Record<string, unknown>
+      assert.equal(result.added, 0)
+      assert.equal(result.skipped, 1)
+      assert.equal(result.count, 1)
+      assert.equal(result.backupPath, null)
+      assert.equal(readFileSync(configPath, 'utf-8'), before)
+      assert.equal(readdirSync(dir).filter((f) => f.includes('.bak-')).length, 0)
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('apply with an empty entry list does not create a config or backup', async () => {
+    const tool = captureTool()
+    const { dir, cleanup } = tempProject()
+    try {
+      const result = (await tool.execute({
+        operation: 'apply',
+        path: dir,
+        entries: [],
+      })) as Record<string, unknown>
+      assert.equal(result.added, 0)
+      assert.equal(result.skipped, 0)
+      assert.equal(result.count, 0)
+      assert.equal(result.backupPath, null)
+      assert.equal(existsSync(join(dir, 'iterate.config.yaml')), false)
+      assert.equal(readdirSync(dir).filter((f) => f.includes('.bak-')).length, 0)
     } finally {
       cleanup()
     }
@@ -418,6 +463,50 @@ describe('iterate_triage execute', () => {
       assert.equal(second.removed, 0)
       assert.equal(second.skipped, 1)
       assert.equal(second.count, 0)
+      assert.equal(second.backupPath, null)
+      // The second remove matched nothing and must not rewrite/back up.
+      assert.equal(readdirSync(dir).filter((f) => f.includes('.bak-')).length, 1)
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('remove with no match leaves the config bytes and backup history untouched', async () => {
+    const tool = captureTool()
+    const { dir, cleanup } = tempProject(yaml.dump({ goal: 'g', personalization: { known_intentional: [entry()] } }))
+    try {
+      const configPath = join(dir, 'iterate.config.yaml')
+      const before = readFileSync(configPath, 'utf-8')
+      const result = (await tool.execute({
+        operation: 'remove',
+        path: dir,
+        entries: [{ file: 'src/missing.ts', dimension: 'style' }],
+      })) as Record<string, unknown>
+      assert.equal(result.removed, 0)
+      assert.equal(result.skipped, 1)
+      assert.equal(result.count, 1)
+      assert.equal(result.backupPath, null)
+      assert.equal(readFileSync(configPath, 'utf-8'), before)
+      assert.equal(readdirSync(dir).filter((f) => f.includes('.bak-')).length, 0)
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('remove on a missing config reports 0 and does not create the file', async () => {
+    const tool = captureTool()
+    const { dir, cleanup } = tempProject()
+    try {
+      const result = (await tool.execute({
+        operation: 'remove',
+        path: dir,
+        entries: [{ file: 'src/a.ts', dimension: 'security' }],
+      })) as Record<string, unknown>
+      assert.equal(result.removed, 0)
+      assert.equal(result.skipped, 1)
+      assert.equal(result.count, 0)
+      assert.equal(result.backupPath, null)
+      assert.equal(existsSync(join(dir, 'iterate.config.yaml')), false)
     } finally {
       cleanup()
     }
@@ -455,13 +544,32 @@ describe('iterate_triage execute', () => {
     const tool = captureTool()
     const { dir, cleanup } = tempProject('goal: "g"\n')
     try {
+      const configPath = join(dir, 'iterate.config.yaml')
+      const before = readFileSync(configPath, 'utf-8')
       const result = (await tool.execute({ operation: 'clear', path: dir })) as Record<string, unknown>
       assert.equal(result.cleared, 0)
       assert.equal(result.count, 0)
+      assert.equal(result.backupPath, null)
+      assert.equal(readFileSync(configPath, 'utf-8'), before)
+      assert.equal(readdirSync(dir).filter((f) => f.includes('.bak-')).length, 0)
       // The config survives the reset (the round-trip normalizes `"g"` → `g`).
-      const parsed = yaml.load(readFileSync(join(dir, 'iterate.config.yaml'), 'utf-8')) as Record<string, unknown>
+      const parsed = yaml.load(readFileSync(configPath, 'utf-8')) as Record<string, unknown>
       assert.equal(parsed.goal, 'g')
       assert.deepEqual(readKnownIntentional(parsed), [])
+    } finally {
+      cleanup()
+    }
+  })
+
+  it('clear on a missing config reports 0 and does not create the file', async () => {
+    const tool = captureTool()
+    const { dir, cleanup } = tempProject()
+    try {
+      const result = (await tool.execute({ operation: 'clear', path: dir })) as Record<string, unknown>
+      assert.equal(result.cleared, 0)
+      assert.equal(result.count, 0)
+      assert.equal(result.backupPath, null)
+      assert.equal(existsSync(join(dir, 'iterate.config.yaml')), false)
     } finally {
       cleanup()
     }

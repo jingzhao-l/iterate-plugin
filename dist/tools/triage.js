@@ -319,6 +319,21 @@ function applyEntries(projectRoot, incoming) {
         }
         const existing = readKnownIntentional(config);
         const { merged, added, skipped, dropped } = mergeKnownIntentional(existing, incoming);
+        // No-op guard: re-applying only duplicates (or an empty payload) used to
+        // rewrite the config and mint another backup even though nothing changed.
+        // It also created iterate.config.yaml when none existed. Return the same
+        // result shape without touching the filesystem.
+        if (added === 0 && dropped === 0 && merged.length === existing.length) {
+            return {
+                ok: true,
+                added,
+                skipped,
+                dropped,
+                count: existing.length,
+                configPath,
+                backupPath: null,
+            };
+        }
         return persistKnownIntentional(projectRoot, configPath, config, merged, { added, skipped, dropped });
     });
 }
@@ -339,6 +354,18 @@ function removeEntries(projectRoot, targets) {
         }
         const existing = readKnownIntentional(config);
         const { entries, removed, skipped } = removeKnownIntentional(existing, targets);
+        // Nothing matched (or no targets): leave the config and backup history
+        // untouched instead of rewriting an identical file.
+        if (removed === 0) {
+            return {
+                ok: true,
+                removed,
+                skipped,
+                count: existing.length,
+                configPath,
+                backupPath: null,
+            };
+        }
         return persistKnownIntentional(projectRoot, configPath, config, entries, { removed, skipped });
     });
 }
@@ -359,6 +386,17 @@ function clearEntries(projectRoot) {
         }
         const existing = readKnownIntentional(config);
         const cleared = existing.length;
+        // Already empty (or no config at all): do NOT create iterate.config.yaml
+        // or write a useless backup for a reset that changes nothing.
+        if (cleared === 0) {
+            return {
+                ok: true,
+                cleared,
+                count: 0,
+                configPath,
+                backupPath: null,
+            };
+        }
         return persistKnownIntentional(projectRoot, configPath, config, [], { cleared });
     });
 }
@@ -479,6 +517,8 @@ export function registerTriageTool(ctx) {
             'entries are evicted and the result reports `dropped`. Use `list` to read the current entries, ' +
             '`remove` to un-mark a mis-triaged or now-resolved entry (same file|dimension|line match as `apply`, ' +
             'with the same backup + rollback), and `clear` to reset the whole list. ' +
+            'No-op requests (duplicate `apply`, unmatched `remove`, or `clear` on an empty/missing list) ' +
+            'return without rewriting the config or creating backups. ' +
             'The client browser cannot write files, so this tool is the write-back channel for the triage panel.',
         parameters: {
             operation: {

@@ -267,6 +267,13 @@ describe('validateConfigUpdates', () => {
       validation: { commands: { 'src/a.ts': [42] } },
     } as unknown as Record<string, unknown>)
     assert.ok(badValues.some((e) => e.includes('validation.commands')), badValues.join('; '))
+    const blankCommand = validateConfigUpdates({
+      validation: { commands: { 'src/a.ts': ['   '] } },
+    } as unknown as Record<string, unknown>)
+    assert.ok(
+      blankCommand.some((e) => e.includes('validation.commands')),
+      'blank commands are refused (they would pass validation as an empty shell no-op)',
+    )
     // The real shape passes.
     assert.deepEqual(validateConfigUpdates({ validation: { commands: { 'src/a.ts': ['npm t'] } } }), [])
   })

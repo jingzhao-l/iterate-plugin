@@ -135,6 +135,13 @@ export const EN: Record<string, string> = {
   '可见 {a0}': 'Visible {a0}',
   '批量按钮作用于全部 findings': 'Batch buttons apply to every finding',
   '全部 {a0}': 'All {a0}',
+  '批量设为 y：修复': 'Batch set to y: fix',
+  '把当前范围内全部 finding 设为 y（修复）': 'Set every in-scope finding to y (fix)',
+  '批量设为 n：跳过': 'Batch set to n: skip',
+  '把当前范围内全部 finding 设为 n（跳过）': 'Set every in-scope finding to n (skip)',
+  '批量设为 a：已知有意': 'Batch set to a: known-intentional',
+  '把当前范围内全部 finding 设为 a（已知有意）': 'Set every in-scope finding to a (known-intentional)',
+  '分诊 findings 列表': 'Findings triage list',
   '把所有判定恢复为默认 y（修复）': 'Reset every verdict to the default y (fix)',
   重置: 'Reset',
   'y {a0} · n {a1} · a {a2} · 待写回 known_intentional：{a3} 条':
@@ -164,6 +171,12 @@ export const EN: Record<string, string> = {
     'Remove instruction copied — paste it back into the chat and the model will call iterate_triage remove and un-mark these entries by file/dimension/line.',
   '已复制清空指令——粘贴回会话，模型将调用 iterate_triage clear 清空全部 known_intentional 条目。':
     'Clear instruction copied — paste it back into the chat and the model will call iterate_triage clear and reset the whole known_intentional list.',
+  '当前没有可导出的 finding': 'No finding to export yet',
+  '复制分诊报告 Markdown：包含全部 keep / skip / ignore 判定与摘要':
+    'Copy the triage report as Markdown, including every keep / skip / ignore verdict and summary',
+  导出分诊结果: 'Export triage',
+  '已复制分诊报告——包含全部 keep / skip / ignore 判定与摘要。':
+    'Triage report copied — includes every keep / skip / ignore verdict and its summary.',
 
   // ── command actions ──────────────────────────────────────────────────────
   指挥操作: 'Command actions',
@@ -172,10 +185,12 @@ export const EN: Record<string, string> = {
   批准架构修复: 'Approve architectural fix',
   触发新一轮迭代审查: 'Trigger the next review round',
   触发新一轮: 'New round',
-  '指派全部 {a0} 个 findings 修复（逐个 iterate_fix）':
-    'Assign all {a0} findings for fixing (one iterate_fix each)',
-  '指派当前可见 {a0} 个 findings 修复（逐个 iterate_fix）':
-    'Assign the {a0} visible findings for fixing (one iterate_fix each)',
+  '当前范围内没有判定为 y（修复）的 finding——n 跳过 / a 已知有意不会被指派':
+    'No finding in scope is marked y (fix) — n (skip) and a (known-intentional) findings are not assigned',
+  '指派全部 {a0} 个判定为 y（修复）的 findings（跳过 n 与已知有意 a 不指派，逐个 iterate_fix）':
+    'Assign all {a0} findings marked y (fix) — skip n and known-intentional a are left out, one iterate_fix each',
+  '指派当前可见 {a0} 个判定为 y（修复）的 findings（跳过 n 与已知有意 a 不指派，逐个 iterate_fix）':
+    'Assign the {a0} visible findings marked y (fix) — skip n and known-intentional a are left out, one iterate_fix each',
   指派修复: 'Assign fixes',
   回滚到上一个检查点: 'Roll back to the previous checkpoint',
   回滚检查点: 'Rollback to checkpoint',

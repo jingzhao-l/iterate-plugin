@@ -251,12 +251,18 @@ function coerceKnownFields(raw: Record<string, unknown>): void {
  */
 export function isCommandAllowed(command: string, predefinedCommands: string[]): boolean {
   const trimmed = command.trim()
+  // An empty command is a no-op for the shell (exit 0), so it must never be
+  // accepted as a "trusted validation command" — that would fake a passing
+  // check without running anything.
+  if (!trimmed) return false
   return predefinedCommands.includes(trimmed)
 }
 
 /**
  * Flatten all commands from `validation.commands` into a single string array.
- * Used for runtime exact-match checking.
+ * Used for runtime exact-match checking. Entries are trimmed and blank /
+ * non-string values are discarded so a malformed config can never contribute
+ * an executable-but-empty command.
  */
 export function flattenCommands(
   commands: Record<string, string[]> | undefined,
@@ -264,7 +270,12 @@ export function flattenCommands(
   if (!commands || typeof commands !== 'object') return []
   const out: string[] = []
   for (const v of Object.values(commands)) {
-    if (Array.isArray(v)) out.push(...v)
+    if (!Array.isArray(v)) continue
+    for (const raw of v) {
+      if (typeof raw !== 'string') continue
+      const trimmed = raw.trim()
+      if (trimmed) out.push(trimmed)
+    }
   }
   return out
 }
@@ -481,8 +492,12 @@ export function validateConfig(config: unknown): string[] {
     // nothing (fail-closed for execution, but a silent configuration lie).
     if (!('commands' in v) || !isPlainObject(v.commands)) {
       errors.push('validation.commands must be a mapping of module → string[]')
-    } else if (!Object.values(v.commands).every((arr) => Array.isArray(arr) && arr.every((x) => typeof x === 'string'))) {
-      errors.push('validation.commands must be a mapping of module → string[]')
+    } else if (
+      !Object.values(v.commands).every(
+        (arr) => Array.isArray(arr) && arr.every((x) => typeof x === 'string' && x.trim().length > 0),
+      )
+    ) {
+      errors.push('validation.commands must be a mapping of module → non-empty string[]')
     }
   }
 

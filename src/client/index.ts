@@ -56,6 +56,7 @@ import {
   buildApplyInstruction,
   buildRemoveInstruction,
   buildClearInstruction,
+  buildTriageExport,
   collectIgnoredEntries,
   filterFindingsWithIndices,
   buildFilterOptions,
@@ -1925,19 +1926,35 @@ function TriagePanel(props: SlotProps) {
     copyWithFeedback(cmd, 'rollback')
   }
 
+  // v3.28: assignment now respects the triage verdicts. Only findings marked
+  // `keep` (y, the default) are handed to the model; `skip` (n) and
+  // known-intentional (`a`) findings are deliberately excluded so a user's
+  // triage decisions actually drive the fix step instead of being ignored.
+  const assignScopeIndices = selectAll ? allIndices : indices
+  const fixableFindings = assignScopeIndices
+    .filter((i) => (verdicts[String(i)] || 'keep') === 'keep')
+    .map((i) => (findings as IterateFinding[])[i])
+    .filter((f): f is IterateFinding => !!f)
+
   // v3.1+ §8: assign the currently scoped findings to the model for fixing.
   // Gap #10: `iterate_fix` takes ONE finding + required `content` (full new
   // file) + required `round` — never an array — so the payload now says so
   // explicitly instead of handing the model a raw array to translate.
   const doAssignFindings = () => {
-    const targetAll = selectAll
-    const scopeIndices = targetAll ? allIndices : indices
-    const scopeFindings = (findings as IterateFinding[])
-      .filter((f, i) => scopeIndices.includes(i))
-    if (scopeFindings.length === 0) return
-    const cmd = buildAssignFixesInstruction(scopeFindings)
+    if (fixableFindings.length === 0) return
+    const cmd = buildAssignFixesInstruction(fixableFindings)
     if (!cmd) return
     copyWithFeedback(cmd, 'assign')
+  }
+
+  // v3.28: export the complete triage decision set (keep + skip + ignore) as
+  // Markdown. `skip` used to live only in localStorage, so sharing or archiving
+  // why a finding was skipped was impossible.
+  const doExportTriage = () => {
+    const text = buildTriageExport(verdicts, findings, getLang())
+    if (!text) return
+    setPayload(text)
+    copyWithFeedback(text, 'export')
   }
 
   const doCopyYaml = () => {
@@ -2011,6 +2028,7 @@ function TriagePanel(props: SlotProps) {
           key: value,
           className: 'iterate-vbtn',
           'data-active': verdict === value ? value : undefined,
+          'aria-pressed': verdict === value,
           title,
           onClick: () => setVerdict(index, value),
         },
@@ -2090,12 +2108,16 @@ function TriagePanel(props: SlotProps) {
         onClick: () => setSelectAll(true),
         title: t('批量按钮作用于全部 findings'),
       }, tf(`全部 {a0}`, { a0: allIndices.length })),
-      React.createElement('button', { className: 'iterate-batch-btn', onClick: () => applyBatch('keep') }, 'y'),
-      React.createElement('button', { className: 'iterate-batch-btn', onClick: () => applyBatch('skip') }, 'n'),
-      React.createElement('button', { className: 'iterate-batch-btn', onClick: () => applyBatch('ignore') }, 'a'),
+      React.createElement('button', { className: 'iterate-batch-btn', onClick: () => applyBatch('keep'), 'aria-label': t('批量设为 y：修复'), title: t('把当前范围内全部 finding 设为 y（修复）') }, 'y'),
+      React.createElement('button', { className: 'iterate-batch-btn', onClick: () => applyBatch('skip'), 'aria-label': t('批量设为 n：跳过'), title: t('把当前范围内全部 finding 设为 n（跳过）') }, 'n'),
+      React.createElement('button', { className: 'iterate-batch-btn', onClick: () => applyBatch('ignore'), 'aria-label': t('批量设为 a：已知有意'), title: t('把当前范围内全部 finding 设为 a（已知有意）') }, 'a'),
       React.createElement('button', { className: 'iterate-batch-btn', onClick: doResetVerdicts, title: t('把所有判定恢复为默认 y（修复）') }, t('重置')),
     ),
-    ...rows,
+    React.createElement('div', {
+      className: 'iterate-triage-list',
+      role: 'listbox',
+      'aria-label': t('分诊 findings 列表'),
+    }, ...rows),
     React.createElement('div', { className: 'iterate-triage-foot' },
       React.createElement('span', {}, tf(`y {a0} · n {a1} · a {a2} · 待写回 known_intentional：{a3} 条`, { a0: counts.keep, a1: counts.skip, a2: counts.ignore, a3: ignoredCount })),
       React.createElement('span', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
@@ -2142,6 +2164,15 @@ function TriagePanel(props: SlotProps) {
           onClick: doClearInstruction,
           title: t('复制清空指令：粘贴后模型会调用 iterate_triage clear，清空全部 known_intentional 条目（仅该列表，配置其余字段不动）'),
         }, cmdCopied === 'clear' ? t('已复制') : cmdFailed === 'clear' ? t('复制失败') : t('清空全部条目')),
+        React.createElement('button', {
+          className: 'iterate-btn',
+          'data-copied': cmdCopied === 'export' ? '' : undefined,
+          'data-failed': cmdFailed === 'export' ? '' : undefined,
+          onClick: doExportTriage, disabled: findings.length === 0,
+          title: findings.length === 0
+            ? t('当前没有可导出的 finding')
+            : t('复制分诊报告 Markdown：包含全部 keep / skip / ignore 判定与摘要'),
+        }, cmdCopied === 'export' ? t('已复制') : cmdFailed === 'export' ? t('复制失败') : t('导出分诊结果')),
       ),
       cmdCopied === 'apply'
         ? React.createElement('span', { className: 'iterate-triage-hint', role: 'status' }, t('已复制应用指令——粘贴回会话，模型将调用 iterate_triage apply 并回报写入条数。'))
@@ -2151,7 +2182,9 @@ function TriagePanel(props: SlotProps) {
             ? React.createElement('span', { className: 'iterate-triage-hint', role: 'status' }, t('已复制撤销指令——粘贴回会话，模型将调用 iterate_triage remove 并按 file/dimension/line 撤销这些条目。'))
             : cmdCopied === 'clear'
               ? React.createElement('span', { className: 'iterate-triage-hint', role: 'status' }, t('已复制清空指令——粘贴回会话，模型将调用 iterate_triage clear 清空全部 known_intentional 条目。'))
-              : null,
+              : cmdCopied === 'export'
+                ? React.createElement('span', { className: 'iterate-triage-hint', role: 'status' }, t('已复制分诊报告——包含全部 keep / skip / ignore 判定与摘要。'))
+                : null,
     ),
     // v3.0: Command buttons for native actions (§8)
     React.createElement('div', { className: 'iterate-triage-foot', style: { borderTop: '1px solid var(--dsw-alias-border-l1)' } },
@@ -2176,8 +2209,12 @@ function TriagePanel(props: SlotProps) {
           'data-copied': cmdCopied === 'assign' ? '' : undefined,
           'data-failed': cmdFailed === 'assign' ? '' : undefined,
           onClick: doAssignFindings,
-          disabled: (selectAll ? allIndices : indices).length === 0,
-          title: selectAll ? tf(`指派全部 {a0} 个 findings 修复（逐个 iterate_fix）`, { a0: allIndices.length }) : tf(`指派当前可见 {a0} 个 findings 修复（逐个 iterate_fix）`, { a0: indices.length }),
+          disabled: fixableFindings.length === 0,
+          title: fixableFindings.length === 0
+            ? t('当前范围内没有判定为 y（修复）的 finding——n 跳过 / a 已知有意不会被指派')
+            : selectAll
+              ? tf(`指派全部 {a0} 个判定为 y（修复）的 findings（跳过 n 与已知有意 a 不指派，逐个 iterate_fix）`, { a0: fixableFindings.length })
+              : tf(`指派当前可见 {a0} 个判定为 y（修复）的 findings（跳过 n 与已知有意 a 不指派，逐个 iterate_fix）`, { a0: fixableFindings.length }),
         }, cmdCopied === 'assign' ? t('已复制') : cmdFailed === 'assign' ? t('复制失败') : t('指派修复')),
         React.createElement('button', {
           className: 'iterate-cmd', 'data-danger': '',

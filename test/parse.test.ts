@@ -24,6 +24,7 @@ import {
   buildApplyInstruction,
   buildRemoveInstruction,
   buildClearInstruction,
+  buildTriageExport,
   buildValidationApplyInstruction,
   collectIgnoredEntries,
   normalizeFindingFilter,
@@ -645,6 +646,60 @@ describe('triage serialization helpers', () => {
     const state: Record<string, 'keep' | 'skip' | 'ignore'> = { '0': 'ignore' }
     assert.deepEqual(collectIgnoredEntries(state, 'junk' as unknown as Record<string, unknown>[]), [])
     assert.deepEqual(collectIgnoredEntries(state, {} as unknown as Record<string, unknown>[]), [])
+  })
+})
+
+describe('buildTriageExport', () => {
+  it('includes every verdict (keep, skip, ignore) with counts and 1-based rows', () => {
+    const findings = [
+      { file: 'src/a.ts', line: 12, dimension: 'security', severity: 'high', summary: 'bad input' },
+      { file: 'src/b.ts', dimension: 'style', severity: 'low', summary: 'skipped nit' },
+      { file: 'src/c.ts', line: 3, dimension: 'correctness', severity: 'medium', summary: 'intentional' },
+    ]
+    const state: Record<string, 'keep' | 'skip' | 'ignore'> = { '0': 'keep', '1': 'skip', '2': 'ignore' }
+    const md = buildTriageExport(state, findings, 'zh')
+    assert.match(md, /^# 分诊报告/)
+    assert.match(md, /共 3 项：修复 \(keep\) 1 · 跳过 \(skip\) 1 · 已知有意 \(ignore\) 1/)
+    assert.match(md, /\| 1 \| 修复 \(keep\) \| src\/a\.ts:12 \| security \| high \| bad input \|/)
+    assert.match(md, /\| 2 \| 跳过 \(skip\) \| src\/b\.ts \| style \| low \| skipped nit \|/)
+    assert.match(md, /\| 3 \| 已知有意 \(ignore\) \| src\/c\.ts:3 \| correctness \| medium \| intentional \|/)
+  })
+
+  it('localizes the report headers and verdicts to English', () => {
+    const md = buildTriageExport(
+      { '0': 'skip' },
+      [{ file: 'src/a.ts', line: 1, dimension: 'security', severity: 'high', summary: 'later' }],
+      'en',
+    )
+    assert.match(md, /^# Triage report/)
+    assert.match(md, /Total 1: fix \(keep\) 0 · skip \(skip\) 1 · known intentional \(ignore\) 0/)
+    assert.match(md, /\| 1 \| skip \(skip\) \| src\/a\.ts:1 \| security \| high \| later \|/)
+  })
+
+  it('escapes pipes and newlines so the Markdown table cannot break', () => {
+    const md = buildTriageExport(
+      { '0': 'skip' },
+      [{ file: 'src/a|b.ts', dimension: 'security', summary: 'line one\nline | two' }],
+    )
+    assert.match(md, /src\/a\\\|b\.ts/)
+    assert.match(md, /line one line \\\| two/)
+    assert.equal(md.split('\n').filter((l) => l.startsWith('| 1 |')).length, 1)
+  })
+
+  it('returns an empty string when there are no findings', () => {
+    assert.equal(buildTriageExport({}, []), '')
+    assert.equal(buildTriageExport({}, 'junk' as unknown as Record<string, unknown>[]), '')
+  })
+
+  it('degrades malformed state/findings safely (invalid verdict defaults to keep)', () => {
+    const mdZh = buildTriageExport(
+      { '0': 'bogus' as 'keep' } as unknown as Record<string, 'keep' | 'skip' | 'ignore'>,
+      [null as unknown as Record<string, unknown>, { file: 'src/x.ts' }],
+    )
+    assert.match(mdZh, /共 2 项：修复 \(keep\) 2/)
+    assert.match(mdZh, /\| 1 \| 修复 \(keep\) \| \? \| — \| low \| — \|/)
+    const mdBad = buildTriageExport('junk' as unknown as Record<string, 'keep'>, [{}])
+    assert.match(mdBad, /修复 \(keep\) 1/)
   })
 })
 

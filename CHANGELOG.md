@@ -5,6 +5,45 @@ All notable changes to iterate-plugin will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.28.0] - 2027-01-01
+
+分诊判定闭环补齐：`skip`（n 跳过）不再只活在 localStorage，可导出完整分诊
+报告；指派修复尊重 `y/n/a` 判定；分诊面板补齐无障碍语义；`iterate_triage`
+空操作不再重写配置 / 生成备份 / 创建配置文件；空白验证命令被拒绝（防止空
+shell 命令伪造 exit 0）。按语义化版本是一次 minor（纯增量 UX/行为修正）。
+
+- **分诊导出（新功能）**：
+  - `lib/parse.js` 新增纯函数 `buildTriageExport(triageState, findings, lang)`：
+    产出可直接粘贴的 Markdown 分诊报告，覆盖全部 finding 的 `keep`（修复）/
+    `skip`（跳过）/ `ignore`（已知有意）判定，含总数与三类计数、1-based 序号、
+    `file:line`、维度、严重度、摘要；表格单元格转义 `|` 与换行；中英双语；
+    无 findings 返回 `''`；恶意/畸形 state 或 findings 不抛错（非法判定回退
+    `keep`，缺失字段以占位符呈现）。
+  - `TriagePanel` 底栏新增**导出分诊结果**按钮（`Export triage`）：复制完整
+    Markdown 报告并显示已复制/复制失败状态；无 findings 时禁用并说明原因。
+- **指派修复尊重判定（行为修正）**：`指派修复` 此前会交付出当前范围内全部
+  finding（包括标为 `n 跳过` 和 `a 已知有意` 的），让用户的分诊决定在修复步
+  骤形同虚设。现在只指派判定为 `y`（keep）的 finding，按钮标题显示可修复
+  数量，全部被跳过/已知有意时禁用并解释原因。
+- **分诊面板无障碍**：finding 行列表包裹 `role="listbox"` + `aria-label`；
+  每条判定按钮 `aria-pressed`；批量 `y/n/a` 按钮补齐 `aria-label` 与
+  `title`；新增/更新的中英文案均入 `src/client/i18n.ts`（契约测试通过）。
+- **`iterate_triage` 空操作不再落盘**：
+  - 重复 `apply`（全是重复项）或空 payload、未命中任何条目的 `remove`、对
+    已空/不存在的列表执行 `clear`，都直接返回结果（`added/removed/cleared: 0`，
+    `backupPath: null`），不再重写等价的 `iterate.config.yaml`、不生成无意义
+    备份、也不会在配置不存在时凭空创建它。工具描述同步说明。
+- **空白验证命令硬化**：
+  - `validateConfig` / `validateConfigUpdates` 拒绝 `validation.commands` 中的
+    空白命令（纯空格也算）——空 shell 命令会以 exit 0 假装验证通过。
+  - `flattenCommands` 裁剪首尾空白并丢弃空白/非字符串条目；`isCommandAllowed`
+    对裁剪后为空的命令直接拒绝。
+- **测试**：新增/更新用例覆盖 `buildTriageExport`（5）、`iterate_triage` 空
+  操作（5）、分诊面板渲染/导出/指派（4）、空白命令校验（2）。另加固
+  `test/fence.test.ts` 的剪贴板失败用例：改为在 `act` 内仅冲刷 microtask，
+  避免高负载下 1600ms 自动复位计时器抢先触发导致假失败。全量
+  **1698 passed / 0 failed**（363 suites，此前 1683 / 362）。
+
 ## [3.27.0] - 2026-12-30
 
 工具调用行内结论徽章（dsh 0.4.1-alpha.1 `tool.call.annotation` 槽位转化）+

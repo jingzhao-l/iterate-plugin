@@ -418,6 +418,90 @@ describe('TurnTailEntry', () => {
     assert.match(html, /src\/app\.ts/)
     assert.match(html, /HIGH/, 'severity is rendered in its display form')
   })
+
+  it('wraps triage rows in an accessible listbox and labels batch verdict buttons', () => {
+    const panel = mountSlot(boot(), 'iterate-turn-tail', { turn: { report: reportFixture() } })
+    const listbox = panel.querySelector('[role="listbox"]')
+    assert.ok(listbox, 'finding rows live inside role=listbox')
+    assert.equal(listbox!.getAttribute('aria-label'), '分诊 findings 列表')
+    assert.equal(listbox!.querySelectorAll('[role="option"]').length, 2)
+    const labels = [...panel.querySelectorAll('button')]
+      .map((b) => b.getAttribute('aria-label'))
+      .filter((v): v is string => !!v)
+    assert.ok(labels.includes('批量设为 y：修复'))
+    assert.ok(labels.includes('批量设为 n：跳过'))
+    assert.ok(labels.includes('批量设为 a：已知有意'))
+  })
+
+  it('assigns only keep verdicts and exposes the fixable count (v3.28)', async () => {
+    const written: string[] = []
+    const nav = navigator as unknown as { clipboard?: unknown }
+    const prev = nav.clipboard
+    nav.clipboard = { writeText: (text: string) => { written.push(text); return Promise.resolve() } }
+    try {
+      const panel = mountSlot(boot(), 'iterate-turn-tail', { turn: { report: reportFixture() } })
+      const rows = [...panel.querySelectorAll('.iterate-finding')]
+      assert.equal(rows.length, 2)
+      const skipBtn = [...rows[0]!.querySelectorAll('button')].find((b) => (b.textContent ?? '').includes('n 跳过'))
+      assert.ok(skipBtn, 'skip button exists on the first finding')
+      click(skipBtn)
+      assert.equal(skipBtn!.getAttribute('aria-pressed'), 'true')
+
+      const assign = buttonByText(panel, '指派修复')
+      assert.ok(assign, 'assign button exists')
+      assert.equal(assign!.getAttribute('disabled'), null)
+      assert.match(assign!.getAttribute('title') ?? '', /指派当前可见 1 个判定为 y（修复）的 findings/)
+      await React.act(async () => {
+        assign!.click()
+        await new Promise((r) => setTimeout(r, 0))
+      })
+      assert.equal(written.length, 1)
+      assert.match(written[0]!, /src\/util\.ts/, 'the keep finding is assigned')
+      assert.doesNotMatch(written[0]!, /src\/app\.ts/, 'the skipped finding is NOT assigned')
+    } finally {
+      nav.clipboard = prev
+    }
+  })
+
+  it('disables assign when every scoped finding is skipped or known-intentional', () => {
+    const panel = mountSlot(boot(), 'iterate-turn-tail', { turn: { report: reportFixture() } })
+    for (const row of [...panel.querySelectorAll('.iterate-finding')]) {
+      const skipBtn = [...row.querySelectorAll('button')].find((b) => (b.textContent ?? '').includes('n 跳过'))
+      click(skipBtn)
+    }
+    const assign = buttonByText(panel, '指派修复')
+    assert.ok(assign)
+    assert.notEqual(assign!.getAttribute('disabled'), null, 'assign is disabled without keep verdicts')
+    assert.match(assign!.getAttribute('title') ?? '', /没有判定为 y（修复）的 finding/)
+  })
+
+  it('exports the full triage report including skip verdicts (v3.28)', async () => {
+    const written: string[] = []
+    const nav = navigator as unknown as { clipboard?: unknown }
+    const prev = nav.clipboard
+    nav.clipboard = { writeText: (text: string) => { written.push(text); return Promise.resolve() } }
+    try {
+      const panel = mountSlot(boot(), 'iterate-turn-tail', { turn: { report: reportFixture() } })
+      const firstRow = panel.querySelectorAll('.iterate-finding')[0]!
+      const skipBtn = [...firstRow.querySelectorAll('button')].find((b) => (b.textContent ?? '').includes('n 跳过'))
+      click(skipBtn)
+      const exportBtn = buttonByText(panel, '导出分诊结果')
+      assert.ok(exportBtn, 'export button exists')
+      assert.equal(exportBtn!.getAttribute('disabled'), null)
+      await React.act(async () => {
+        exportBtn!.click()
+        await new Promise((r) => setTimeout(r, 0))
+      })
+      assert.equal(written.length, 1)
+      assert.match(written[0]!, /^# 分诊报告/)
+      assert.match(written[0]!, /共 2 项：修复 \(keep\) 1 · 跳过 \(skip\) 1 · 已知有意 \(ignore\) 0/)
+      assert.match(written[0]!, /跳过 \(skip\) \| src\/app\.ts:12/)
+      assert.match(written[0]!, /修复 \(keep\) \| src\/util\.ts:4/)
+      assert.match(panel.textContent ?? '', /已复制分诊报告/)
+    } finally {
+      nav.clipboard = prev
+    }
+  })
 })
 
 describe('ObservatoryPanel', () => {
@@ -860,8 +944,12 @@ describe('language switch', () => {
     assert.match(running, /Running/)
     assert.match(running, /Round 2 in progress/)
 
-    const triage = mountSlot(slots, 'iterate-turn-tail', { turn: { report: reportFixture() } }).textContent ?? ''
+    const triagePanel = mountSlot(slots, 'iterate-turn-tail', { turn: { report: reportFixture() } })
+    const triage = triagePanel.textContent ?? ''
     assert.match(triage, /Findings triage \(2\/2\)/)
+    assert.match(triage, /Export triage/)
+    assert.match(triage, /Assign fixes/)
+    assert.equal(triagePanel.querySelector('[role="listbox"]')?.getAttribute('aria-label'), 'Findings triage list')
     assert.doesNotMatch(triage, /分诊/)
 
     // A live manifest renders the collapsed header (running badge + hotkey hint).

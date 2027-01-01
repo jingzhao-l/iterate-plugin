@@ -187,6 +187,16 @@ describe('isCommandAllowed / flattenCommands', () => {
     // Malformed config (a value that is not an array) is ignored, not a crash.
     assert.deepEqual(flattenCommands({ python: 'not-an-array' } as unknown as Record<string, string[]>), [])
   })
+
+  it('flattenCommands trims commands and drops blank / non-string entries', () => {
+    assert.deepEqual(
+      flattenCommands({
+        test: ['  npm test  ', '', '   ', 42 as unknown as string],
+        other: ['npm run build'],
+      } as unknown as Record<string, string[]>),
+      ['npm test', 'npm run build'],
+    )
+  })
 })
 
 describe('validateConfig', () => {
@@ -354,6 +364,14 @@ describe('validateConfig', () => {
       validation: { command_whitelist: [], commands: { 'src/a.ts': 'npm t' } },
     })
     assert.ok(badValues.some((e) => e.includes('validation.commands')), badValues.join('; '))
+    const blankCommands = validateConfig({
+      ...base,
+      validation: { command_whitelist: [], commands: { test: ['   '] } },
+    })
+    assert.ok(
+      blankCommands.some((e) => e.includes('validation.commands')),
+      'blank command entries are rejected (an empty shell command would fake exit 0)',
+    )
     const good = validateConfig({
       ...base,
       validation: { command_whitelist: ['npm test'], commands: { 'package.json': ['npm test'] } },

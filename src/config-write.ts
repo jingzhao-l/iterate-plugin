@@ -236,10 +236,12 @@ export function validateConfigUpdates(updates: Record<string, unknown>): string[
           c !== null &&
           !Array.isArray(c) &&
           Object.entries(c as Record<string, unknown>).every(
-            ([, value]) => Array.isArray(value) && value.every((x) => typeof x === 'string'),
+            ([, value]) =>
+              Array.isArray(value) &&
+              value.every((x) => typeof x === 'string' && x.trim().length > 0),
           )
         if (!shapeOk) {
-          errors.push('updates.validation.commands must be a mapping of module → string[] (not an array)')
+          errors.push('updates.validation.commands must be a mapping of module → non-empty string[] (not an array)')
         }
       }
     }
